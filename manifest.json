@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "name": "t3-lite-orch",
+  "orchestrator": {
+    "skillName": "t3-autonomous-orchestrator",
+    "startMarker": "<!-- t3-autonomous-orchestrator:start -->",
+    "endMarker": "<!-- t3-autonomous-orchestrator:end -->",
+    "ruleBlockTemplate": "templates/gemini-rule-block.md",
+    "skillTemplateDir": "templates/orchestrator-skill",
+    "cacheTemplateDir": "templates/orchestrator-cache"
+  }
+}
