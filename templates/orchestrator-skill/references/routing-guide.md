@@ -7,10 +7,7 @@ Avoid hardcoding specific model IDs, vendors, or arbitrary exclusions into rules
 - **No Arbitrary Exclusions**: Trust the user's T3 Code setup. Every active provider and model returned by `orchestrator_capabilities` with `canRunChildTask: true` and `constraints: []` is an eligible candidate.
 - **Self-Quota Awareness**: When equivalent worker models exist, prefer delegating outside the main orchestrator's own model/provider bucket to spread quota and keep independent review perspectives. If the user runs a single provider or explicitly requests a model, use it freely.
 - **User Policy File (`~/.t3-lite-orch/cache/policy.md`)**: Managed via `t3-lite-orch install`, `t3-lite-orch config`, or directly in chat. Patterns support exact `provider/model` IDs or wildcards such as `provider/*` and `provider/prefix-*`:
-  - **Presets**:
-    - `balanced` — standard Scope Gate (1–2 files direct), standard effort (`T0: low`, `T1: low–medium`, `T2: high–xhigh`), standard Gate 2 review.
-    - `token-saver` — conservative Scope Gate (up to 3 small files direct, avoid low-value research delegations), lean effort (`T0/T1: low`, `T2: medium–high`, reserve `xhigh`/`max` for failure escalation), selective Gate 2 review (security, auth, irreversible data risk, or large cross-module refactors only).
-    - `quality-first` — early delegation for multi-file work, high-assurance effort (`T0: low`, `T1: medium`, `T2: high–xhigh`, allow `max`), strict Gate 2 review on non-trivial changes.
+  - **Presets**: `balanced` (standard), `token-saver` (conservative delegation & lean effort), `quality-first` (early delegation & strict review). Follow the exact `Scope Gate`, `Effort Policy`, and `Gate 2 Review` lines rendered in `policy.md`.
   - **`Hosts`**: Active host harnesses (`antigravity`, `claude`, `codex`, or `none` to pause orchestration globally). If the current host harness is not listed, handle the request directly without delegating.
   - **`Prefer`**: Break ties in favor of matching models within the same tier.
   - **`Tight-Quota`**: Skip for routine runs/reviews; reserve for high-risk audits, escalations, or failover.
@@ -32,16 +29,17 @@ In `~/.t3-lite-orch/cache/policy.md`, put repository-specific settings under `##
 ```
 Supported keys are `preset`, `prefer`, `tight-quota`, and `avoid` (join multiple patterns with `|`). Match the checkout by exact path, then basename. If neither matches a linked worktree, repeat the lookup for its main checkout. An explicit project `preset` resets global preset-level custom rules before explicit project fields apply. Inspect the effective policy with `node "$HOME/.t3-lite-orch/cli/bin/cli.mjs" config --show --repo <path>`.
 
-## 2. Tier × Effort Matrix
+## 2. Capability Tiers & Effort Heuristics
 
-| Tier | Workload | Evaluated Model Position | Default Effort (`balanced` / `token-saver` / `quality-first`) |
-|---|---|---|---|
-| **T0** | Research, grep fan-out, formatting, boilerplate, simple checks | Fast / light / budget evaluated model | `low` / `low` / `low` |
-| **T1** | Clear-spec implementation, unit tests, localized bugs, 1–3 file refactors | Standard evaluated model | `low`–`medium` / `low` / `medium` |
-| **T2** | Multi-file architecture, deep debugging, security/concurrency, independent review | Top-evaluated flagship model (prefer different family from implementer for reviews when available) | `high`–`xhigh` / `medium`–`high` / `high`–`xhigh` |
-| **T3** | Ambiguous high-difficulty design, full decomposition, complex merge conflicts | Main orchestrator directly | — |
+| Tier | Workload | Evaluated Model Position |
+|---|---|---|
+| **T0** | Research, grep fan-out, formatting, boilerplate, simple checks | Fast / light / budget evaluated model |
+| **T1** | Clear-spec implementation, unit tests, localized bugs, 1–3 file refactors | Standard evaluated model |
+| **T2** | Multi-file architecture, deep debugging, security/concurrency, independent review | Top-evaluated flagship model (prefer different family from implementer for reviews when available) |
+| **T3** | Ambiguous high-difficulty design, full decomposition, complex merge conflicts | Main orchestrator directly |
 
 Heuristics:
+- Apply the reasoning effort for `T0`–`T2` from `Effort Policy` in `policy.md`.
 - Offload bulk file reading or long logs to `T0`–`T1` `research` workers so only concise summaries return (`low` for extraction, `medium`–`high` for subsystem architecture).
 - Raise the selected model's reasoning effort before escalating to a heavier model. Restrict `max`/`ultra` to single hardest tasks.
 - Beware version-number illusion: a newer lightweight model can rank below a flagship reasoning model; consult `models.md` and `outcomes.md`.

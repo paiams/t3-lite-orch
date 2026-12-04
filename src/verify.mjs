@@ -59,24 +59,24 @@ export function verifyGate1({ repo = process.cwd(), base = null, owned } = {}) {
   const revision = base !== null ? resolve(base) : head ?? git('hash-object', '-t', 'tree', '--stdin').trim();
   const changes = new Map();
   const record = file => {
-    if (!changes.has(file)) changes.set(file, { baseline: null });
+    if (!changes.has(file)) changes.set(file, { inBaseline: false, deleted: false });
     return changes.get(file);
   };
 
-  function collect(layer, ...args) {
-    const fields = git('diff', '--raw', '--no-abbrev', '-z', '--no-ext-diff', '--no-textconv', '--no-renames', ...args, '--').split('\0');
+  function collect(...args) {
+    const fields = git('diff', '--raw', '-z', '--no-ext-diff', '--no-textconv', '--no-renames', ...args, '--').split('\0');
     for (let i = 0; i + 1 < fields.length; i += 2) {
-      const [oldMode, mode, oldOid, oid, status] = fields[i].slice(1).split(' ');
+      const [oldMode, , , , status] = fields[i].slice(1).split(' ');
       const change = record(fields[i + 1]);
-      if (!change.baseline || oldMode !== '000000') change.baseline = { mode: oldMode, oid: oldOid };
-      change[layer] = { mode, oid, status };
+      if (oldMode !== '000000') change.inBaseline = true;
+      if (status === 'D') change.deleted = true;
     }
   }
-  if (head && head !== revision) collect('commit', revision, head);
-  collect('index', '--cached', revision);
-  collect('worktree', revision);
+  if (head && head !== revision) collect(revision, head);
+  collect('--cached', revision);
+  collect(revision);
   for (const file of git('ls-files', '--others', '--exclude-standard', '-z').split('\0').filter(Boolean)) {
-    record(file).untracked = true;
+    record(file);
   }
 
   const changedFiles = [...changes.keys()].sort();
@@ -89,8 +89,7 @@ export function verifyGate1({ repo = process.cwd(), base = null, owned } = {}) {
   const changedTestFiles = changedFiles.filter(isTestFile);
   const deletedTestFiles = changedTestFiles.filter(file => {
     const change = changes.get(file);
-    if (!change.baseline || change.baseline.mode === '000000') return false;
-    return change.commit?.status === 'D' || change.index?.status === 'D' || change.worktree?.status === 'D';
+    return change.inBaseline && change.deleted;
   });
 
   const ok = !outOfScope.length && !deletedTestFiles.length;

@@ -268,16 +268,14 @@ async function run(mode, options = {}) {
       for (const dir of ['bin', 'src', 'templates']) {
         copyTree(path.join(root, dir), path.join(storeCli, dir), true);
       }
-      for (const file of ['manifest.json', 'package.json']) {
-        const destFile = path.join(storeCli, file);
-        checkPath(destFile);
-        const stat = fs.lstatSync(destFile, { throwIfNoEntry: false });
-        if (stat && !stat.isFile()) throw Error('Unexpected file type at path: ' + destFile);
-      }
+      const destFile = path.join(storeCli, 'manifest.json');
+      checkPath(destFile);
+      const stat = fs.lstatSync(destFile, { throwIfNoEntry: false });
+      if (stat && !stat.isFile()) throw Error('Unexpected file type at path: ' + destFile);
     }
     copyTree(skillTemplateDir, storeSkill, true);
     for (const entry of fs.readdirSync(cacheTemplateDir, { withFileTypes: true })) {
-      if (!entry.isFile() || entry.name === 'policy.md') continue;
+      if (!entry.isFile()) continue;
       const to = path.join(storeCache, entry.name);
       if (!force && fs.existsSync(to)) continue;
       checkPath(to);
@@ -293,9 +291,7 @@ async function run(mode, options = {}) {
       copyTree(srcDir, destDir, false);
       pruneStale(srcDir, destDir);
     }
-    for (const file of ['manifest.json', 'package.json']) {
-      write(path.join(storeCli, file), read(path.join(root, file)));
-    }
+    write(path.join(storeCli, 'manifest.json'), read(path.join(root, 'manifest.json')));
   }
 
   function isLinkedTo(linkPath, targetPath) {
@@ -496,14 +492,12 @@ async function run(mode, options = {}) {
     return unselected;
   }
 
-  function reconcileHosts(targetHosts, { pruneUnselected = false, ensureStoreSkill = false, skipPreflight = false } = {}) {
-    const unselected = skipPreflight
-      ? (pruneUnselected ? SUPPORTED_HOSTS.map(h => h.id).filter(id => !targetHosts.includes(id)) : [])
-      : preflightHosts(targetHosts, { pruneUnselected });
+  function reconcileHosts(targetHosts, { pruneUnselected = false, ensureStoreSkill = false, unselected } = {}) {
+    const toRemove = unselected ?? preflightHosts(targetHosts, { pruneUnselected });
     if (ensureStoreSkill && targetHosts.length > 0 && !fs.existsSync(storeSkill)) {
       copyTree(skillTemplateDir, storeSkill, false);
     }
-    for (const id of unselected) uninstallHost(id);
+    for (const id of toRemove) uninstallHost(id);
     for (const id of targetHosts) installHost(id);
   }
 
@@ -534,7 +528,7 @@ async function run(mode, options = {}) {
 
   function copyCacheFiles() {
     for (const entry of fs.readdirSync(cacheTemplateDir, { withFileTypes: true })) {
-      if (!entry.isFile() || entry.name === 'policy.md') continue;
+      if (!entry.isFile()) continue;
       const from = path.join(cacheTemplateDir, entry.name);
       const to = path.join(storeCache, entry.name);
       if (!force && fs.existsSync(to)) continue;
@@ -695,14 +689,14 @@ async function run(mode, options = {}) {
 
     const pruneUnselected = shouldPrompt || options.hosts !== undefined;
     preflightStore(shouldWritePolicy);
-    preflightHosts(targetPolicy.hosts, { pruneUnselected });
+    const unselected = preflightHosts(targetPolicy.hosts, { pruneUnselected });
 
     installCliRuntime();
     copyTree(skillTemplateDir, storeSkill, false);
     pruneStale(skillTemplateDir, storeSkill);
     copyCacheFiles();
 
-    reconcileHosts(targetPolicy.hosts, { pruneUnselected, skipPreflight: true });
+    reconcileHosts(targetPolicy.hosts, { unselected });
 
     if (shouldWritePolicy) {
       write(policyFile, renderPolicyMd(targetPolicy));
@@ -713,10 +707,10 @@ async function run(mode, options = {}) {
   }
 
   // uninstall
-  for (const host of SUPPORTED_HOSTS) uninstallHost(host.id);
   const dirsToRemove = force ? [store] : [storeSkill, storeCli];
+  for (const dir of dirsToRemove) checkPath(dir);
+  reconcileHosts([], { pruneUnselected: true });
   for (const dir of dirsToRemove) {
-    checkPath(dir);
     if (fs.existsSync(dir)) {
       console.log((dryRun ? 'Would remove ' : 'Remove ') + dir);
       if (!dryRun) fs.rmSync(dir, { recursive: true, force: true });

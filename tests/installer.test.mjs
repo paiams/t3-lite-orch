@@ -551,6 +551,8 @@ test('install deploys self-contained backend CLI (~/.t3-lite-orch/cli) that runs
 
   const backendCli = path.join(home, storeDir, 'cli/bin/cli.mjs');
   assert.equal(fs.existsSync(backendCli), true);
+  assert.equal(fs.existsSync(path.join(home, storeDir, 'cli/package.json')), false);
+  assert.equal(fs.existsSync(path.join(home, storeDir, 'cli/templates/orchestrator-cache/policy.md')), false);
   // Ensure no leftover atomic-write temporary files remain
   const gemEntries = fs.readdirSync(path.join(home, '.gemini'));
   assert.equal(gemEntries.some(name => name.endsWith('.tmp')), false);
@@ -740,4 +742,26 @@ test('installed backend CLI executes verify subcommand for owned-file scope and 
   assert.deepEqual(failJson.outOfScope, ['tests/app.test.mjs']);
   assert.deepEqual(failJson.deletedTestFiles, ['tests/app.test.mjs']);
   assert.deepEqual(failJson.changedTestFiles, ['tests/app.test.mjs']);
+});
+
+test('uninstall preflights all hosts before removing any host rules, skills, or store directories', t => {
+  const home = temporaryHome(t);
+  assert.equal(runCli(home, ['install', '--hosts', 'antigravity,claude']).status, 0);
+
+  const geminiMd = path.join(home, '.gemini/GEMINI.md');
+  const geminiSkill = path.join(home, '.gemini/config/skills', orchestrator.skillName, 'SKILL.md');
+  const claudeMd = path.join(home, '.claude/CLAUDE.md');
+  const beforeGemini = read(geminiMd);
+
+  // Corrupt Claude end marker
+  fs.writeFileSync(claudeMd, read(claudeMd).replace(orchestrator.endMarker, ''), 'utf8');
+
+  const failed = runCli(home, ['uninstall']);
+  assert.notEqual(failed.status, 0);
+  assert.match(failed.stderr, /CLAUDE\.md/);
+  // Gemini rule, Gemini skill, and shared store must remain intact
+  assert.equal(read(geminiMd), beforeGemini);
+  assert.equal(fs.existsSync(geminiSkill), true);
+  assert.equal(fs.existsSync(path.join(home, storeDir, 'cli/bin/cli.mjs')), true);
+  assert.equal(fs.existsSync(path.join(home, storeDir, 'skills', orchestrator.skillName, 'SKILL.md')), true);
 });

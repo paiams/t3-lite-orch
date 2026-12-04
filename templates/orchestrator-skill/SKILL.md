@@ -54,9 +54,9 @@ Reconcile active models with cache:
 
 ## Step 3. Dynamic Evaluation-Driven Routing
 - Combine `models.md` tier evaluations with `outcomes.md` field calibration (demote a model behind peers for a category after 3 `CAPABILITY`/`reroute` records) and `policy.md` (`Preset`, `Effort Policy`, `Prefer`, `Tight-Quota`, `Avoid`).
-- **T0 (research, grep fan-out, boilerplate, simple checks)**: Highest-efficiency fast/light evaluated model + `low`
-- **T1 (clear-spec implementation, unit tests, localized bugs)**: Standard evaluated model + effort per `policy.md` (`low` in `token-saver`, `low`–`medium` in `balanced`, `medium` in `quality-first`)
-- **T2 (multi-file architecture, deep debugging, security, independent review)**: Top-evaluated flagship model + effort per `policy.md` (`medium`–`high` in `token-saver`, `high`–`xhigh` in `balanced`/`quality-first`; skip `Tight-Quota` models for routine passes unless needed for high-risk audits, escalations, or failover)
+- **T0 (research, grep fan-out, boilerplate, simple checks)**: Highest-efficiency fast/light evaluated model + effort per `Effort Policy` in `policy.md`
+- **T1 (clear-spec implementation, unit tests, localized bugs)**: Standard evaluated model + effort per `Effort Policy` in `policy.md`
+- **T2 (multi-file architecture, deep debugging, security, independent review)**: Top-evaluated flagship model + effort per `Effort Policy` in `policy.md` (skip `Tight-Quota` models for routine passes unless needed for high-risk audits, escalations, or failover)
 - **T3 (ambiguous high-difficulty design, integration orchestration)**: Main agent directly
 - When equivalent workers are available, prefer `Prefer`-matched models and delegating outside the main orchestrator's own model/bucket to spread quota and diversify perspectives.
 - Escalate the chosen model's reasoning effort before switching models. Pass `target.options` in the schema expected by `delegate_task` (e.g., `{"reasoningEffort": "medium"}`).
