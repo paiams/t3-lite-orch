@@ -822,3 +822,361 @@ test('install --force preflights cache target file types before mutating the sha
   assert.equal(fs.existsSync(path.join(home, storeDir, 'skills')), false);
   assert.equal(fs.existsSync(path.join(home, '.gemini/GEMINI.md')), false);
 });
+
+test('config --repo creates, merges, resolves, dry-runs, supports bare project names, unsets overrides, and rejects invalid flag combinations', t => {
+  const home = temporaryHome(t);
+  const policyPath = path.join(home, storeDir, 'cache/policy.md');
+
+  // Invalid flag combinations must exit 1 with Usage help before mutating anything
+  for (const badArgs of [
+    ['config', '--repo', '.'],
+    ['config', '--repo', '.', '--dry-run'],
+    ['config', '--repo', '   ', '--preset', 'balanced'],
+    ['config', '--repo', '.', '--hosts', 'codex'],
+    ['config', '--repo', '.', '--hosts', 'codex', '--preset', 'balanced'],
+    ['config', '--repo', '.', '--interactive', '--preset', 'balanced'],
+    ['config', '--repo', '.', '--yes', '--preset', 'balanced'],
+    ['config', '--repo', '.', '--skip-t3-sync', '--preset', 'balanced'],
+    ['config', '--unset'],
+    ['config', '--repo', '.', '--unset', '--preset', 'balanced'],
+    ['config', '--repo', '.', '--unset', '--prefer', 'codex/*'],
+    ['config', '--show', '--repo', '.', '--unset'],
+  ]) {
+    const res = runCli(home, badArgs);
+    assert.equal(res.status, 1, `Expected status 1 for ${badArgs.join(' ')}`);
+    assert.match(res.stderr, /Usage:/);
+  }
+  assert.deepEqual(fs.readdirSync(home), []);
+
+  // --unset when policy.md does not exist is a clean no-op
+  const unsetBeforeInstall = runCli(home, ['config', '--repo', 'missing-app', '--unset']);
+  assert.equal(unsetBeforeInstall.status, 0, unsetBeforeInstall.stderr);
+  assert.match(unsetBeforeInstall.stdout, /No policy\.md found/);
+  assert.equal(fs.existsSync(policyPath), false);
+
+  assert.equal(runCli(home, ['install', '--hosts', 'antigravity']).status, 0);
+  const backendCli = path.join(home, storeDir, 'cli/bin/cli.mjs');
+  const runWithGit = (cliPath, args) => spawnSync(process.execPath, [cliPath, ...args, '--target-home', home], {
+    cwd: home,
+    encoding: 'utf8',
+    timeout: 10_000,
+    env: {
+      ...process.env,
+      HOME: home,
+      USERPROFILE: home,
+    },
+  });
+
+  // Set up a real Git repository with a nested subdirectory and junction alias
+  const repoDir = path.join(home, 'projects/payments-service');
+  const nestedDir = path.join(repoDir, 'packages/core');
+  fs.mkdirSync(nestedDir, { recursive: true });
+  assert.equal(spawnSync('git', ['init', '-q', repoDir], { encoding: 'utf8' }).status, 0);
+
+  // Create path override from nested directory (resolves Git toplevel)
+  const created = runWithGit(backendCli, [
+    'config', '--repo', nestedDir,
+    '--preset', 'quality-first',
+    '--prefer', 'codex/*,claude/*',
+  ]);
+  assert.equal(created.status, 0, created.stderr);
+  assert.match(created.stdout, /Updated project override for .*payments-service in /);
+  assert.match(read(policyPath), /## Project Overrides/);
+  assert.match(read(policyPath), /preset=quality-first, prefer=codex\/\*\|claude\/\*/);
+
+  // Merge additional fields onto existing path override via junction alias
+  const aliasDir = path.join(home, 'payments-link');
+  fs.symlinkSync(repoDir, aliasDir, process.platform === 'win32' ? 'junction' : 'dir');
+  const merged = runWithGit(backendCli, [
+    'config', '--repo', aliasDir,
+    '--tight-quota', 'antigravity/claude-*',
+    '--avoid', 'codex/mini',
+  ]);
+  assert.equal(merged.status, 0, merged.stderr);
+  assert.match(read(policyPath), /preset=quality-first, prefer=codex\/\*\|claude\/\*, tight-quota=antigravity\/claude-\*, avoid=codex\/mini/);
+
+  // Resolve effective policy via --show --repo (while global --show stays balanced)
+  const globalShown = runWithGit(backendCli, ['config', '--show']);
+  assert.equal(globalShown.status, 0);
+  assert.match(globalShown.stdout, /^- Preset: balanced$/m);
+
+  const repoShown = runWithGit(backendCli, ['config', '--show', '--repo', nestedDir]);
+  assert.equal(repoShown.status, 0, repoShown.stderr);
+  assert.match(repoShown.stdout, /^- Preset: quality-first$/m);
+  assert.match(repoShown.stdout, /^- Prefer: codex\/\*, claude\/\*$/m);
+  assert.match(repoShown.stdout, /^- Tight-Quota: antigravity\/claude-\*$/m);
+  assert.match(repoShown.stdout, /^- Avoid: codex\/mini$/m);
+
+  // --dry-run previews override write without mutating policy.md
+  const savedBeforeDry = read(policyPath);
+  const drySet = runCli(home, ['config', '--repo', 'bare-service', '--preset', 'token-saver', '--dry-run']);
+  assert.equal(drySet.status, 0, drySet.stderr);
+  assert.match(drySet.stdout, /Would write .*policy\.md/);
+  assert.match(drySet.stdout, /Would update project override for bare-service in /);
+  assert.equal(read(policyPath), savedBeforeDry);
+
+  // Bare project name stays a basename override even when a matching directory exists in cwd
+  const localDir = path.join(home, 'bare-service');
+  fs.mkdirSync(localDir, { recursive: true });
+  const bareSet = runCli(home, ['config', '--repo', 'bare-service', '--preset', 'token-saver', '--avoid', 'claude/*']);
+  assert.equal(bareSet.status, 0, bareSet.stderr);
+  assert.match(read(policyPath), /^- bare-service: preset=token-saver, avoid=claude\/\*$/m);
+  const bareShown = runCli(home, ['config', '--show', '--repo', path.join(home, 'workspace/bare-service')]);
+  assert.equal(bareShown.status, 0, bareShown.stderr);
+  assert.match(bareShown.stdout, /^- Preset: token-saver$/m);
+  assert.match(bareShown.stdout, /^- Avoid: claude\/\*$/m);
+
+  // Operator notes and extra sections in policy.md survive config --repo writes and --unset
+  fs.appendFileSync(policyPath, '\n### Notes\n- operator memo\n', 'utf8');
+  assert.equal(runCli(home, ['config', '--repo', 'bare-service', '--prefer', 'codex/*']).status, 0);
+  assert.match(read(policyPath), /### Notes\n- operator memo/);
+
+  // --unset on non-existent project leaves policy untouched
+  const beforeMissUnset = read(policyPath);
+  const missUnset = runCli(home, ['config', '--repo', 'nonexistent-service', '--unset']);
+  assert.equal(missUnset.status, 0, missUnset.stderr);
+  assert.match(missUnset.stdout, /No project override found for nonexistent-service/);
+  assert.equal(read(policyPath), beforeMissUnset);
+
+  // --unset --dry-run previews removal without mutating policy.md
+  const dryUnset = runCli(home, ['config', '--repo', 'bare-service', '--unset', '--dry-run']);
+  assert.equal(dryUnset.status, 0, dryUnset.stderr);
+  assert.match(dryUnset.stdout, /Would remove project override bare-service from /);
+  assert.equal(read(policyPath), beforeMissUnset);
+
+  // Remove bare-service entry; path entry remains
+  const removedBare = runCli(home, ['config', '--repo', 'bare-service', '--unset']);
+  assert.equal(removedBare.status, 0, removedBare.stderr);
+  assert.match(removedBare.stdout, /Removed project override bare-service from /);
+  assert.doesNotMatch(read(policyPath), /bare-service/);
+  assert.match(read(policyPath), /## Project Overrides/);
+
+  // Removing the last project override entry (via alias/nested path) omits ## Project Overrides section while keeping Notes
+  const removedLast = runWithGit(backendCli, ['config', '--repo', aliasDir, '--unset']);
+  assert.equal(removedLast.status, 0, removedLast.stderr);
+  assert.match(removedLast.stdout, /Removed project override .*payments-service from /);
+  assert.doesNotMatch(read(policyPath), /## Project Overrides/);
+  assert.match(read(policyPath), /### Notes\n- operator memo/);
+});
+
+test('installed backend CLI verify --strict fails on test warnings while default mode passes', t => {
+  const home = temporaryHome(t);
+  assert.equal(runCli(home, ['install', '--hosts', 'antigravity']).status, 0);
+  const backendCli = path.join(home, storeDir, 'cli/bin/cli.mjs');
+
+  // --strict is rejected on non-verify subcommands
+  const badStrict = runCli(home, ['install', '--strict']);
+  assert.equal(badStrict.status, 1);
+  assert.match(badStrict.stderr, /Usage:/);
+
+  const repo = path.join(home, 'strict-repo');
+  fs.mkdirSync(repo, { recursive: true });
+  const git = args => {
+    const res = spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
+    assert.equal(res.status, 0, res.stderr);
+  };
+  git(['init', '-q']);
+  git(['config', 'user.email', 'test@example.com']);
+  git(['config', 'user.name', 'Test User']);
+  fixture(path.join(repo, 'tests/feature.test.mjs'), 'import test from "node:test";\ntest("base", () => {});\n');
+  git(['add', '.']);
+  git(['commit', '-qm', 'init']);
+
+  // Add a skipped test inside owned scope (split token so verify --strict on this file sees no false positive)
+  fs.appendFileSync(path.join(repo, 'tests/feature.test.mjs'), 'test.' + 'skip("skipped check", () => {});\n', 'utf8');
+
+  // Default verify passes (exit 0) while surfacing warning
+  const defaultRes = spawnSync(process.execPath, [
+    backendCli, 'verify', '--repo', repo, '--base', 'HEAD', '--owned', 'tests/', '--json',
+  ], { cwd: home, encoding: 'utf8', timeout: 10_000 });
+  assert.equal(defaultRes.status, 0, defaultRes.stderr);
+  const defaultJson = JSON.parse(defaultRes.stdout);
+  assert.equal(defaultJson.ok, true);
+  assert.equal(defaultJson.testWarnings.length, 1);
+  assert.equal(defaultJson.testWarnings[0].rule, 'skip-marker');
+
+  // verify --strict fails (exit 1) on the same warning
+  const strictRes = spawnSync(process.execPath, [
+    backendCli, 'verify', '--repo', repo, '--base', 'HEAD', '--owned', 'tests/', '--strict',
+  ], { cwd: home, encoding: 'utf8', timeout: 10_000 });
+  assert.equal(strictRes.status, 1);
+  assert.match(strictRes.stdout, /^FAIL: .*1 test warnings/m);
+  assert.match(strictRes.stdout, /Warning \(skip-marker\): tests\/feature\.test\.mjs:/);
+
+  const strictJsonRes = spawnSync(process.execPath, [
+    backendCli, 'verify', '--repo', repo, '--base', 'HEAD', '--owned', 'tests/', '--strict', '--json',
+  ], { cwd: home, encoding: 'utf8', timeout: 10_000 });
+  assert.equal(strictJsonRes.status, 1);
+  const strictJson = JSON.parse(strictJsonRes.stdout);
+  assert.equal(strictJson.ok, false);
+  assert.equal(strictJson.testWarnings.length, 1);
+});
+
+test('doctor reports Drift check: OK on clean install and diagnoses CLI, store skill, marker, copy skill, broken symlink, and stale host drift', t => {
+  const home = temporaryHome(t);
+  assert.equal(runCli(home, ['install', '--hosts', 'antigravity,claude']).status, 0);
+
+  const backendCli = path.join(home, storeDir, 'cli/bin/cli.mjs');
+  const runInstalledDoctor = () => spawnSync(process.execPath, [backendCli, 'doctor', '--target-home', home], {
+    cwd: home,
+    encoding: 'utf8',
+    timeout: 10_000,
+    env: {
+      ...(process.platform === 'win32' ? { SystemRoot: process.env.SystemRoot } : {}),
+      PATH: '',
+      HOME: home,
+      USERPROFILE: home,
+    },
+  });
+
+  // 1. Clean install -> Drift check: OK from both source CLI and installed backend CLI
+  const cleanDoc = runCli(home, ['doctor']);
+  assert.equal(cleanDoc.status, 0, cleanDoc.stderr);
+  assert.match(cleanDoc.stdout, /^CLI runtime: up to date$/m);
+  assert.match(cleanDoc.stdout, /^Store skill: up to date$/m);
+  assert.match(cleanDoc.stdout, /antigravity marker .* present \(up to date\)/);
+  assert.match(cleanDoc.stdout, /claude marker .* present \(up to date\)/);
+  assert.match(cleanDoc.stdout, /^Drift check: OK$/m);
+
+  const selfDoc = runInstalledDoctor();
+  assert.equal(selfDoc.status, 0, selfDoc.stderr);
+  assert.match(selfDoc.stdout, /^CLI runtime: self$/m);
+  assert.match(selfDoc.stdout, /^Store skill: up to date$/m);
+  assert.match(selfDoc.stdout, /^Drift check: OK$/m);
+
+  // 2. Drifted CLI runtime (modified file + extra top-level file)
+  const cliInstaller = path.join(home, storeDir, 'cli/src/installer.mjs');
+  fs.appendFileSync(cliInstaller, '\n// drifted\n', 'utf8');
+  fixture(path.join(home, storeDir, 'cli/extra-top.txt'), 'stale\n');
+  const cliDriftDoc = runCli(home, ['doctor']);
+  assert.equal(cliDriftDoc.status, 0);
+  assert.match(cliDriftDoc.stdout, /CLI runtime: drifted \(.*modified src\/installer\.mjs.*extra extra-top\.txt\)/);
+  assert.match(cliDriftDoc.stdout, /^Drift check: 1 issue\(s\) detected$/m);
+  assert.equal(runCli(home, ['install', '--hosts', 'antigravity,claude']).status, 0);
+
+  // 3. Drifted store skill
+  const storeSkillMd = path.join(home, storeDir, 'skills', orchestrator.skillName, 'SKILL.md');
+  fs.appendFileSync(storeSkillMd, '\n<!-- local drift -->\n', 'utf8');
+  const storeSkillDriftDoc = runCli(home, ['doctor']);
+  assert.equal(storeSkillDriftDoc.status, 0);
+  assert.match(storeSkillDriftDoc.stdout, /Store skill: drifted \(modified SKILL\.md\)/);
+  assert.match(storeSkillDriftDoc.stdout, /^Drift check: 1 issue\(s\) detected$/m);
+  assert.equal(runCli(home, ['install', '--hosts', 'antigravity,claude']).status, 0);
+
+  // 4. Extra trailing blank lines outside marker block are NOT drift, while edits inside marker ARE drift
+  const geminiMd = path.join(home, '.gemini/GEMINI.md');
+  fs.appendFileSync(geminiMd, '\n\n', 'utf8');
+  const trailingBlankDoc = runCli(home, ['doctor']);
+  assert.equal(trailingBlankDoc.status, 0);
+  assert.match(trailingBlankDoc.stdout, /antigravity marker .* present \(up to date\)/);
+  assert.match(trailingBlankDoc.stdout, /^Drift check: OK$/m);
+
+  fs.writeFileSync(geminiMd, read(geminiMd).replace('Role Boundary', 'Modified Boundary'), 'utf8');
+  const markerDriftDoc = runCli(home, ['doctor']);
+  assert.equal(markerDriftDoc.status, 0);
+  assert.match(markerDriftDoc.stdout, /antigravity marker .* present \(drifted — run "t3-lite-orch install" to update\)/);
+  assert.match(markerDriftDoc.stdout, /^Drift check: 1 issue\(s\) detected$/m);
+
+  // Unreadable rule path (directory at GEMINI.md -> EISDIR) reports marker ERROR and continues diagnostics with exit 0
+  fs.rmSync(geminiMd, { force: true });
+  fs.mkdirSync(geminiMd);
+  const eisdirDoc = runCli(home, ['doctor']);
+  assert.equal(eisdirDoc.status, 0, eisdirDoc.stderr);
+  assert.match(eisdirDoc.stdout, /antigravity marker ERROR:.*GEMINI\.md/);
+  assert.match(eisdirDoc.stdout, /claude marker .* present \(up to date\)/);
+  assert.match(eisdirDoc.stdout, /^Drift check: 1 issue\(s\) detected$/m);
+  fs.rmSync(geminiMd, { recursive: true, force: true });
+
+  // Symlinked host rule parent reports marker ERROR (matching sync/install symlink guard)
+  const linkedGeminiParent = path.join(home, 'linked-gemini-dir');
+  fs.cpSync(path.join(home, '.gemini'), linkedGeminiParent, { recursive: true });
+  fixture(path.join(linkedGeminiParent, 'GEMINI.md'), read(path.join(root, orchestrator.ruleBlockTemplate)));
+  fs.rmSync(path.join(home, '.gemini'), { recursive: true, force: true });
+  fs.symlinkSync(linkedGeminiParent, path.join(home, '.gemini'), process.platform === 'win32' ? 'junction' : 'dir');
+  const linkedMarkerDoc = runCli(home, ['doctor']);
+  assert.equal(linkedMarkerDoc.status, 0, linkedMarkerDoc.stderr);
+  assert.match(linkedMarkerDoc.stdout, /antigravity marker ERROR:.*Unexpected symlink/);
+  fs.rmSync(path.join(home, '.gemini'), { force: true });
+  assert.equal(runCli(home, ['install', '--hosts', 'antigravity,claude']).status, 0);
+
+  // 5. Synced copy vs drifted copy skill
+  const claudeSkillDir = path.join(home, '.claude/skills', orchestrator.skillName);
+  fs.rmSync(claudeSkillDir, { recursive: true, force: true });
+  fs.cpSync(path.join(root, orchestrator.skillTemplateDir), claudeSkillDir, { recursive: true });
+  const syncedCopyDoc = runCli(home, ['doctor']);
+  assert.equal(syncedCopyDoc.status, 0);
+  assert.match(syncedCopyDoc.stdout, /\.claude[\\/]skills[\\/]t3-autonomous-orchestrator[\\/]SKILL\.md present \(synced copy\)/);
+  assert.match(syncedCopyDoc.stdout, /^Drift check: OK$/m);
+
+  fs.appendFileSync(path.join(claudeSkillDir, 'SKILL.md'), '\ndrifted copy\n', 'utf8');
+  const driftedCopyDoc = runCli(home, ['doctor']);
+  assert.equal(driftedCopyDoc.status, 0);
+  assert.match(driftedCopyDoc.stdout, /\.claude[\\/]skills[\\/]t3-autonomous-orchestrator[\\/]SKILL\.md present \(drifted copy: modified SKILL\.md\)/);
+  assert.match(driftedCopyDoc.stdout, /^Drift check: 1 issue\(s\) detected$/m);
+
+  // 6. Broken skill symlink (junction pointing to deleted target) & unexpected symlink
+  fs.rmSync(claudeSkillDir, { recursive: true, force: true });
+  const deletedTarget = path.join(home, 'deleted-skill-target');
+  fs.mkdirSync(deletedTarget, { recursive: true });
+  fs.symlinkSync(deletedTarget, claudeSkillDir, process.platform === 'win32' ? 'junction' : 'dir');
+  fs.rmSync(deletedTarget, { recursive: true, force: true });
+
+  const brokenLinkDoc = runCli(home, ['doctor']);
+  assert.equal(brokenLinkDoc.status, 0);
+  assert.match(brokenLinkDoc.stdout, /\.claude[\\/]skills[\\/]t3-autonomous-orchestrator[\\/]SKILL\.md missing \(broken symlink: /);
+  assert.match(brokenLinkDoc.stdout, /^Drift check: 1 issue\(s\) detected$/m);
+
+  // Unexpected symlink pointing to an existing unrelated directory (reports missing without SKILL.md, present with SKILL.md)
+  fs.rmSync(claudeSkillDir, { force: true });
+  const otherTarget = path.join(home, 'other-skill-target');
+  fs.mkdirSync(otherTarget, { recursive: true });
+  fs.symlinkSync(otherTarget, claudeSkillDir, process.platform === 'win32' ? 'junction' : 'dir');
+  const unexpectedLinkDoc = runCli(home, ['doctor']);
+  assert.equal(unexpectedLinkDoc.status, 0);
+  assert.match(unexpectedLinkDoc.stdout, /\.claude[\\/]skills[\\/]t3-autonomous-orchestrator[\\/]SKILL\.md missing \(unexpected symlink: /);
+  assert.match(unexpectedLinkDoc.stdout, /^Drift check: 1 issue\(s\) detected$/m);
+
+  fixture(path.join(otherTarget, 'SKILL.md'), '# unrelated\n');
+  const unexpectedWithMdDoc = runCli(home, ['doctor']);
+  assert.equal(unexpectedWithMdDoc.status, 0);
+  assert.match(unexpectedWithMdDoc.stdout, /\.claude[\\/]skills[\\/]t3-autonomous-orchestrator[\\/]SKILL\.md present \(unexpected symlink: /);
+  assert.match(unexpectedWithMdDoc.stdout, /^Drift check: 1 issue\(s\) detected$/m);
+
+  // Unexpected regular file at skill path
+  fs.rmSync(claudeSkillDir, { force: true });
+  fixture(claudeSkillDir, 'plain file\n');
+  const unexpectedFileDoc = runCli(home, ['doctor']);
+  assert.equal(unexpectedFileDoc.status, 0);
+  assert.match(unexpectedFileDoc.stdout, /\.claude[\\/]skills[\\/]t3-autonomous-orchestrator[\\/]SKILL\.md missing \(unexpected file at /);
+  assert.match(unexpectedFileDoc.stdout, /^Drift check: 1 issue\(s\) detected$/m);
+
+  // Restore clean antigravity + claude
+  fs.rmSync(claudeSkillDir, { force: true });
+  assert.equal(runCli(home, ['sync']).status, 0);
+  assert.match(runCli(home, ['doctor']).stdout, /^Drift check: OK$/m);
+
+  // 7. Stale unselected host marker & skill (including broken symlink on unselected codex)
+  const codexSkillParent = path.join(home, '.agents/skills');
+  const codexSkillDir = path.join(codexSkillParent, orchestrator.skillName);
+  const missingCodexTarget = path.join(home, 'missing-codex-target');
+  fs.mkdirSync(codexSkillParent, { recursive: true });
+  fs.mkdirSync(missingCodexTarget, { recursive: true });
+  fs.symlinkSync(missingCodexTarget, codexSkillDir, process.platform === 'win32' ? 'junction' : 'dir');
+  fs.rmSync(missingCodexTarget, { recursive: true, force: true });
+
+  const policyPath = path.join(home, storeDir, 'cache/policy.md');
+  fs.writeFileSync(policyPath, read(policyPath).replace(/- Hosts: .*/, '- Hosts: antigravity'), 'utf8');
+
+  const staleDoc = runCli(home, ['doctor']);
+  assert.equal(staleDoc.status, 0);
+  assert.match(staleDoc.stdout, /Stale claude marker \(.*CLAUDE\.md\) — run "t3-lite-orch sync" to clean up/);
+  assert.match(staleDoc.stdout, /Stale claude skill \(.*\.claude[\\/]skills[\\/]t3-autonomous-orchestrator\) — run "t3-lite-orch sync" to clean up/);
+  assert.match(staleDoc.stdout, /Stale codex skill \(.*\.agents[\\/]skills[\\/]t3-autonomous-orchestrator, broken symlink\) — run "t3-lite-orch sync" to clean up/);
+  assert.match(staleDoc.stdout, /^Drift check: 3 issue\(s\) detected$/m);
+
+  // Running sync cleans up all stale unselected host markers & skills (including broken symlinks)
+  assert.equal(runCli(home, ['sync']).status, 0);
+  const afterSyncDoc = runCli(home, ['doctor']);
+  assert.equal(afterSyncDoc.status, 0);
+  assert.match(afterSyncDoc.stdout, /^Drift check: OK$/m);
+});

@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { DEFAULT_POLICY, PRESETS, VALID_HOSTS, normalizeHosts, normalizeList, normalizePolicy, parsePolicyMd, renderPolicyMd, resolvePolicyForProject } from '../src/policy.mjs'
+import { DEFAULT_POLICY, PRESETS, VALID_HOSTS, normalizeHosts, normalizeList, normalizePolicy, parsePolicyMd, projectKey, removeProjectOverride, renderPolicyMd, resolvePolicyForProject, setProjectOverride, updatePolicyProjectOverridesMd } from '../src/policy.mjs'
 import { SUPPORTED_HOSTS, buildModelChoiceItems, discoverHosts, discoverT3Providers, getDefaultHosts } from '../src/t3-discovery.mjs'
 
 function tempHome(t) {
@@ -244,4 +244,295 @@ test('detects host directories and active provider IDs or drivers', (t) => {
   mkdirSync(join(home, '.claude'))
   mkdirSync(join(home, '.t3', 'userdata', 'providers', 'antigravity'), { recursive: true })
   assert.deepEqual(getDefaultHosts(home), ['antigravity', 'claude', 'codex'])
+})
+
+test('projectKey normalizes slashes, roots, and whitespace and rejects empty keys', () => {
+  assert.equal(projectKey('  my-repo  '), 'my-repo')
+  assert.equal(projectKey('C:\\Work\\repo\\\\'), 'C:/Work/repo')
+  assert.equal(projectKey('/tmp/team:service/repo///'), '/tmp/team:service/repo')
+  assert.equal(projectKey('/'), '/')
+  assert.equal(projectKey('///'), '/')
+  assert.equal(projectKey('C:\\'), 'C:/')
+  assert.equal(projectKey('d:///'), 'd:/')
+  for (const invalid of ['', '   ', null, undefined, 42]) {
+    assert.throws(() => projectKey(invalid), /empty project/i)
+  }
+})
+
+test('setProjectOverride creates, merges, handles none lists, separates path vs basename, and preserves immutability', (t) => {
+  const created = setProjectOverride(DEFAULT_POLICY, '  repo  ', {
+    preset: 'quality-first',
+    prefer: 'codex/*|claude/*',
+    'tight-quota': ['antigravity/pro;codex/max'],
+  }, { caseInsensitive: false })
+  assert.deepEqual(created.projects, {
+    repo: {
+      preset: 'quality-first',
+      prefer: ['codex/*', 'claude/*'],
+      tightQuota: ['antigravity/pro', 'codex/max'],
+    },
+  })
+
+  // Merge update preserves untouched fields on the matched project
+  const merged = setProjectOverride(created, 'repo', { avoid: 'codex/mini' }, { caseInsensitive: false })
+  assert.deepEqual(merged.projects.repo, {
+    preset: 'quality-first',
+    prefer: ['codex/*', 'claude/*'],
+    tightQuota: ['antigravity/pro', 'codex/max'],
+    avoid: ['codex/mini'],
+  })
+
+  // Setting 'none' or [] stores empty array and renders as =none (overriding global prefer)
+  const withGlobalPrefer = { ...merged, prefer: ['antigravity/*'] }
+  const clearedByString = setProjectOverride(withGlobalPrefer, 'repo', { prefer: 'none' }, { caseInsensitive: false })
+  assert.deepEqual(clearedByString.projects.repo.prefer, [])
+  assert.match(renderPolicyMd(clearedByString), /- repo: preset=quality-first, prefer=none, tight-quota=antigravity\/pro\|codex\/max, avoid=codex\/mini/)
+  assert.deepEqual(resolvePolicyForProject(clearedByString, 'repo', { caseInsensitive: false }).prefer, [])
+
+  const clearedByArray = setProjectOverride(merged, 'repo', { tightQuota: [] }, { caseInsensitive: false })
+  assert.deepEqual(clearedByArray.projects.repo.tightQuota, [])
+  assert.match(renderPolicyMd(clearedByArray), /tight-quota=none/)
+
+  // Windows drive paths fold case even when caseInsensitive is false; POSIX paths respect caseInsensitive
+  const winBase = setProjectOverride(DEFAULT_POLICY, 'C:\\Work\\Repo\\', { preset: 'token-saver' }, { caseInsensitive: false })
+  const winMerged = setProjectOverride(winBase, 'c:/work/repo', { prefer: 'codex/*' }, { caseInsensitive: false })
+  assert.deepEqual(winMerged.projects, {
+    'C:/Work/Repo': { preset: 'token-saver', prefer: ['codex/*'] },
+  })
+
+  const posixUpper = setProjectOverride(DEFAULT_POLICY, '/tmp/Work', { preset: 'token-saver' }, { caseInsensitive: false })
+  const posixBoth = setProjectOverride(posixUpper, '/tmp/work', { prefer: 'codex/*' }, { caseInsensitive: false })
+  assert.deepEqual(posixBoth.projects, {
+    '/tmp/Work': { preset: 'token-saver' },
+    '/tmp/work': { prefer: ['codex/*'] },
+  })
+  const posixFolded = setProjectOverride(posixUpper, '/tmp/work', { prefer: 'codex/*' }, { caseInsensitive: true })
+  assert.deepEqual(posixFolded.projects, {
+    '/tmp/Work': { preset: 'token-saver', prefer: ['codex/*'] },
+  })
+
+  // Path keys and basename keys never cross-match on writes
+  const withPath = setProjectOverride(merged, '/srv/work/repo', { preset: 'token-saver' }, {
+    caseInsensitive: true,
+    canonicalPath: p => p,
+  })
+  assert.deepEqual(withPath.projects.repo, merged.projects.repo)
+  assert.deepEqual(withPath.projects['/srv/work/repo'], { preset: 'token-saver' })
+
+  const pathOnly = { ...DEFAULT_POLICY, projects: { '/srv/work/repo': { preset: 'token-saver' } } }
+  const withBasename = setProjectOverride(pathOnly, 'repo', { prefer: 'codex/*' }, {
+    caseInsensitive: true,
+    canonicalPath: () => '/srv/work/repo',
+  })
+  assert.deepEqual(withBasename.projects, {
+    '/srv/work/repo': { preset: 'token-saver' },
+    repo: { prefer: ['codex/*'] },
+  })
+
+  // canonicalPath deduplicates aliased/linked paths without matching unresolved paths
+  const home = tempHome(t)
+  const realDir = join(home, 'real-repo')
+  const linkDir = join(home, 'link-repo')
+  mkdirSync(realDir)
+  symlinkSync(realDir, linkDir, 'junction')
+  const canonicalPath = p => {
+    try {
+      return realpathSync.native(p)
+    } catch {
+      return undefined
+    }
+  }
+  const byReal = setProjectOverride(DEFAULT_POLICY, realDir, { preset: 'quality-first' }, { caseInsensitive: false, canonicalPath })
+  const byLink = setProjectOverride(byReal, linkDir, { prefer: 'codex/*' }, { caseInsensitive: false, canonicalPath })
+  assert.deepEqual(byLink.projects, {
+    [projectKey(realDir)]: { preset: 'quality-first', prefer: ['codex/*'] },
+  })
+  const byMissing = setProjectOverride(byLink, '/nonexistent/other', { avoid: 'claude/*' }, { caseInsensitive: false, canonicalPath })
+  const byMissing2 = setProjectOverride(byMissing, '/nonexistent/another', { preset: 'balanced' }, { caseInsensitive: false, canonicalPath })
+  assert.deepEqual(byMissing2.projects['/nonexistent/other'], { avoid: ['claude/*'] })
+  assert.deepEqual(byMissing2.projects['/nonexistent/another'], { preset: 'balanced' })
+
+  // Immutability check on input policy and nested structures
+  const original = {
+    preset: 'balanced',
+    hosts: ['antigravity'],
+    prefer: ['codex/*'],
+    tightQuota: [],
+    avoid: [],
+    projects: {
+      app: { preset: 'token-saver', prefer: ['claude/*'] },
+    },
+  }
+  const snapshot = structuredClone(original)
+  const next = setProjectOverride(original, 'app', { prefer: ['antigravity/*'], avoid: 'codex/mini' })
+  next.hosts.push('codex')
+  next.projects.app.prefer.push('mutated')
+  assert.deepEqual(original, snapshot)
+
+  // Invalid / empty patch and key rejection
+  const nullProtoEmpty = Object.create(null)
+  for (const badPatch of [
+    null,
+    undefined,
+    'preset=balanced',
+    ['preset=balanced'],
+    new Date(),
+    {},
+    nullProtoEmpty,
+    { [Symbol('ignored')]: 'balanced' },
+    { unknown: 'value' },
+    { hosts: ['codex'] },
+    { preset: '' },
+    { preset: 'unknown' },
+    { preset: 'constructor' },
+    { preset: null },
+    { prefer: null },
+    { prefer: undefined },
+    { prefer: 123 },
+    { avoid: [123] },
+  ]) {
+    assert.throws(() => setProjectOverride(DEFAULT_POLICY, 'repo', badPatch))
+  }
+  assert.throws(() => setProjectOverride(DEFAULT_POLICY, '   ', { preset: 'balanced' }), /empty project/i)
+})
+
+test('removeProjectOverride removes matched entries, omits empty Project Overrides section, and preserves separation and immutability', () => {
+  // Non-existent on policy without projects
+  const emptyRes = removeProjectOverride(DEFAULT_POLICY, 'repo', { caseInsensitive: false })
+  assert.deepEqual(emptyRes, { policy: DEFAULT_POLICY, removed: false, matchedKey: null })
+
+  const initial = {
+    preset: 'balanced',
+    hosts: ['antigravity', 'codex'],
+    prefer: ['codex/*'],
+    tightQuota: [],
+    avoid: [],
+    projects: {
+      'C:/Work/Repo': { preset: 'quality-first', prefer: ['claude/*'] },
+      '/real/service': { preset: 'token-saver' },
+      service: { avoid: ['codex/mini'] },
+    },
+  }
+  const snapshot = structuredClone(initial)
+
+  // Path-vs-basename separation on removal
+  const missPath = removeProjectOverride({ projects: { service: { preset: 'token-saver' } } }, '/real/service', {
+    caseInsensitive: true,
+    canonicalPath: () => '/real/service',
+  })
+  assert.equal(missPath.removed, false)
+  assert.equal(missPath.matchedKey, null)
+  assert.deepEqual(missPath.policy.projects, { service: { preset: 'token-saver' } })
+
+  const missBase = removeProjectOverride({ projects: { '/real/service': { preset: 'token-saver' } } }, 'service', {
+    caseInsensitive: true,
+    canonicalPath: () => '/real/service',
+  })
+  assert.equal(missBase.removed, false)
+  assert.equal(missBase.matchedKey, null)
+  assert.deepEqual(missBase.policy.projects, { '/real/service': { preset: 'token-saver' } })
+
+  // POSIX case-sensitive miss vs caseInsensitive match
+  const missCase = removeProjectOverride(initial, 'SERVICE', { caseInsensitive: false })
+  assert.deepEqual(missCase, { policy: normalizePolicy(initial), removed: false, matchedKey: null })
+
+  // Windows path case-folded removal returns stored matchedKey
+  const afterWin = removeProjectOverride(initial, 'c:\\work\\repo\\', { caseInsensitive: false })
+  assert.equal(afterWin.removed, true)
+  assert.equal(afterWin.matchedKey, 'C:/Work/Repo')
+  assert.deepEqual(Object.keys(afterWin.policy.projects), ['/real/service', 'service'])
+
+  // canonicalPath removal matches path key only, leaving basename 'service' intact
+  const canonicalPath = p => ({ '/symlink/service': '/real/service', '/real/service': '/real/service' }[p])
+  const afterCanon = removeProjectOverride(afterWin.policy, '/symlink/service/', { caseInsensitive: false, canonicalPath })
+  assert.equal(afterCanon.removed, true)
+  assert.equal(afterCanon.matchedKey, '/real/service')
+  assert.deepEqual(afterCanon.policy.projects, { service: { avoid: ['codex/mini'] } })
+
+  // Unresolved canonicalPath (undefined) does not falsely match remaining entries
+  const withTwoPaths = setProjectOverride(afterCanon.policy, '/other/path', { preset: 'balanced' }, { caseInsensitive: false })
+  const missCanon = removeProjectOverride(withTwoPaths, '/missing/path', { caseInsensitive: false, canonicalPath })
+  assert.equal(missCanon.removed, false)
+  assert.equal(missCanon.matchedKey, null)
+
+  // Removing the last project entry deletes projects key and omits ## Project Overrides in markdown
+  const afterLast = removeProjectOverride(afterCanon.policy, 'SERVICE', { caseInsensitive: true })
+  assert.equal(afterLast.removed, true)
+  assert.equal(afterLast.matchedKey, 'service')
+  assert.equal(Object.hasOwn(afterLast.policy, 'projects'), false)
+  const rendered = renderPolicyMd(afterLast.policy)
+  assert.equal(rendered.includes('## Project Overrides'), false)
+
+  // Input policy was never mutated
+  assert.deepEqual(initial, snapshot)
+  assert.throws(() => removeProjectOverride(DEFAULT_POLICY, '', { caseInsensitive: false }), /empty project/i)
+})
+
+test('rejects newlines in project keys, splits newline-delimited list items cleanly, and updates Project Overrides without losing user notes', () => {
+  assert.throws(() => projectKey('repo\nother'), /newline/i)
+  assert.throws(() => projectKey('repo\rother'), /newline/i)
+
+  const withNewlines = setProjectOverride(DEFAULT_POLICY, 'app', {
+    prefer: 'codex/*\nantigravity/gemini-*',
+    avoid: 'claude/a\r\nclaude/b',
+  })
+  assert.deepEqual(withNewlines.projects.app, {
+    prefer: ['codex/*', 'antigravity/gemini-*'],
+    avoid: ['claude/a', 'claude/b'],
+  })
+  assert.deepEqual(parsePolicyMd(renderPolicyMd(withNewlines)), withNewlines)
+
+  // Surgical update preserves operator notes and sibling markdown sections outside ## Project Overrides
+  const annotated = [
+    renderPolicyMd(DEFAULT_POLICY).trimEnd(),
+    '',
+    'Operator note: keep balanced default.',
+    '',
+    '### Notes',
+    '- custom memo line',
+    '',
+  ].join('\n')
+  const addedMd = updatePolicyProjectOverridesMd(annotated, withNewlines)
+  assert.match(addedMd, /Operator note: keep balanced default\./)
+  assert.match(addedMd, /### Notes\n- custom memo line/)
+  assert.match(addedMd, /## Project Overrides\n\n- app: prefer=codex\/\*\|antigravity\/gemini-\*, avoid=claude\/a\|claude\/b/)
+  assert.deepEqual(parsePolicyMd(addedMd), withNewlines)
+
+  // Updating an existing section keeps following ### Notes intact, and removing all entries drops only ## Project Overrides
+  const withMiddle = [
+    renderPolicyMd(DEFAULT_POLICY).trimEnd(),
+    '',
+    '## Project Overrides',
+    '',
+    '- app: preset=token-saver',
+    '',
+    '### Notes',
+    '- keep this section',
+    '',
+  ].join('\n')
+  const updatedMiddle = updatePolicyProjectOverridesMd(withMiddle, setProjectOverride(DEFAULT_POLICY, 'app', { preset: 'quality-first' }))
+  assert.match(updatedMiddle, /## Project Overrides\n\n- app: preset=quality-first\n\n### Notes\n- keep this section\n$/)
+
+  const clearedMiddle = updatePolicyProjectOverridesMd(updatedMiddle, DEFAULT_POLICY)
+  assert.equal(clearedMiddle.includes('## Project Overrides'), false)
+  assert.match(clearedMiddle, /### Notes\n- keep this section\n$/)
+
+  // Preserves prose/comments inside ## Project Overrides and consolidates duplicate sections on unset
+  const duplicated = [
+    renderPolicyMd(DEFAULT_POLICY).trimEnd(),
+    '',
+    '## Project Overrides',
+    '<!-- team comment -->',
+    'Keep this inline note.',
+    '- app: preset=token-saver',
+    '',
+    '## Project Overrides',
+    '- app: preset=quality-first',
+    '',
+  ].join('\n')
+  const removedDup = updatePolicyProjectOverridesMd(duplicated, DEFAULT_POLICY)
+  assert.equal(removedDup.includes('## Project Overrides'), false)
+  assert.match(removedDup, /<!-- team comment -->/)
+  assert.match(removedDup, /Keep this inline note\./)
+  assert.deepEqual(parsePolicyMd(removedDup), DEFAULT_POLICY)
 })
