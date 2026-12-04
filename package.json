@@ -7,11 +7,23 @@
   "engines": {
     "node": ">=20.0.0"
   },
+  "files": [
+    "bin/",
+    "src/",
+    "templates/",
+    "manifest.json",
+    "install.ps1",
+    "install.sh",
+    "README.md",
+    "README.ko.md",
+    "LICENSE"
+  ],
   "bin": {
     "t3-lite-orch": "./bin/cli.mjs"
   },
   "scripts": {
     "install:kit": "node ./bin/cli.mjs install",
+    "config": "node ./bin/cli.mjs config",
     "doctor": "node ./bin/cli.mjs doctor",
     "test": "node --test tests/*.test.mjs"
   }

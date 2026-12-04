@@ -2,7 +2,7 @@
 
 # t3-lite-orch
 
-**T3 Code에서 Gemini가 지휘하고, Codex 워커들이 구현·검증하는 멀티에이전트 오케스트레이터 설치 키트.**
+**하네스를 바꿔도 재설치 없이 이어지는, T3 Code 네이티브 초경량 멀티에이전트 오케스트레이터.**
 
 ![Node 20+](https://img.shields.io/badge/node-20%2B-3fb950?labelColor=black&style=flat-square)
 ![Zero Dependencies](https://img.shields.io/badge/deps-zero-58a6ff?labelColor=black&style=flat-square)
@@ -13,8 +13,8 @@
 [English](README.md) | [한국어](README.ko.md)
 
 **t3-lite-orch**은 [T3 Code](https://github.com/pingdotgg/t3code) 내장 `delegate_task` 위에 얹는 초경량 오케스트레이션 레이어입니다.<br>
-평소처럼 메인 스레드(Gemini)에 요청하면, 큰 작업만 Codex 워커들에 병렬 위임하고 증거로 검증합니다.<br>
-`config.toml`·MCP 설정·API 키는 아예 건드리지 않으며, 실행 증거 없이 완료라고 말하지 않습니다.
+공용 저장소(`~/.t3-lite-orch/`) 하나를 Antigravity(Gemini)·Claude Code·Codex 하네스에 연결해, 메인 모델이 바뀌어도 재설치 없이 그대로 이어집니다.<br>
+`~/.codex/config.toml`·MCP 설정·API 키는 건드리지 않고, 사용자가 세팅한 모델을 임의로 배제하지 않으며, 실행 증거 없이 완료라고 말하지 않습니다.
 
 </div>
 
@@ -25,95 +25,105 @@
 node bin/cli.mjs doctor
 ```
 
-> 미리보기만 하려면 `node bin/cli.mjs install --dry-run` · 네트워크 호출 없이 1초 안에 끝나며 새 스레드부터 반영됩니다.
+대화형 터미널에서 설치하면 로컬 T3 Code 캐시(`~/.t3/caches/*.json`, 읽기 전용·시크릿 무접촉)에서 활성 모델 목록을 불러와 **화살표(`↑`/`↓`) · `Space` · `Enter` 선택기**로 바로 설정합니다.
+1. **연결할 메인 하네스 선택** (`Antigravity / Gemini`, `Claude Code`, `Codex`)
+2. **토큰·검증 프리셋 선택** (`balanced`, `token-saver`, `quality-first`)
+3. **아껴 쓸 모델/프로바이더 선택** (`Tight-Quota`, 선택 · 엔터로 건너뛰기)
+4. **주력으로 쓸 모델/프로바이더 선택** (`Prefer`, 선택 · 엔터로 건너뛰기)
+
+> 무인 설치 / 미리보기: `node bin/cli.mjs install --yes` · `node bin/cli.mjs install --dry-run`
+
+<br>
+
+## 설치 이후 정책 변경 (재설치 불필요)
+
+모든 토큰·라우팅 설정은 단일 파일 `~/.t3-lite-orch/cache/policy.md`에 저장됩니다.
+
+- **T3 Code 채팅에서 말로 바로 변경**: *"정책 `token-saver`로 바꿔줘"*, *"Codex에서만 오케스트레이터 꺼줘"*, *"오케스트레이터 전부 꺼줘(`Hosts: none`)"*라고 말하면 에이전트가 `policy.md`를 직접 수정하고 즉시 반영합니다.
+- **CLI로 변경 (화살표 선택기 또는 플래그)**:
+  ```sh
+  node bin/cli.mjs config                                              # 화살표 선택기로 재설정
+  node bin/cli.mjs config --preset token-saver --tight-quota "antigravity/claude-*"
+  node bin/cli.mjs config --hosts antigravity                          # Antigravity만 켜기 (Codex 끄기)
+  node bin/cli.mjs config --hosts none                                 # 전체 일시정지 (상시 토큰 0)
+  node bin/cli.mjs config --show                                       # 현재 정책 확인
+  ```
 
 <br>
 
 ## What you get
 
-- **구독 할당량에 맞춘 3-풀 라우팅.**<br>
-  모델명을 고정하지 않고 매 세션 `orchestrator_capabilities`로 활성 모델과 옵션을 실시간 조회합니다.<br>
-  기본값은 작성자 환경(**Google AI Pro 1개 + ChatGPT Plus 계정 3개**) 기준입니다 — 대용량 Codex GPT(Pool 1)가 탐색·구현·테스트·기본 리뷰를 맡고, 한도가 빠르게 닳는 Antigravity Claude(Pool 2)는 초고위험·비상 시에만 씁니다.
+- **메인 모델·하네스가 바뀌어도 재설치 불필요.**<br>
+  스킬과 `policy.md`·`models.md`·`outcomes.md`를 하네스 중립 공용 저장소(`~/.t3-lite-orch/`) 1곳에 둡니다.<br>
+  Antigravity(`~/.gemini/GEMINI.md`), Claude Code(`~/.claude/CLAUDE.md`), Codex(`~/.codex/AGENTS.md`, `config.toml` 무접촉) 중 원하는 하네스를 한 번만 연결해 두면, 나중에 더 좋은 메인 모델이 다른 하네스로 나와도 T3 Code에서 메인 스레드만 바꿔 바로 이어 쓸 수 있습니다.
 
-- **작은 일은 바로, 큰 일만 규율 있게.**<br>
-  1~2파일 수정과 단순 질문은 위임 없이 메인이 바로 끝냅니다(**Scope Gate**).<br>
-  요구사항이 모호하거나 설계 분기가 큰 작업일 때만 코딩 전 핵심 결정 2~3개를 먼저 합의합니다(**조건부 Entry Gate**).
+- **임의 배제 없는 모델 자동 평가 & 실전 보정.**<br>
+  모델명을 고정하거나 T3 Code에 세팅해 둔 모델을 임의로 차단하지 않습니다. 매 세션 `orchestrator_capabilities`의 모든 활성 모델을 후보로 수용합니다.<br>
+  활성 모델들을 `models.md`(30일 TTL)에 역량 티어(`T0` 경량 / `T1` 표준 / `T2` 최상위 / `T3` 메인)로 자동 평가하고, `outcomes.md` 실전 기록(동일 카테고리 3회 실패 시 자동 강등, 쿼터/장애 시 즉시 페일오버)으로 보정합니다. 리더보드 미등재·커스텀·로컬 모델도 배제하지 않고 `T1`에서 시작해 실전 보정합니다.
 
-- **원인 증명과 선별적 Red-Green.**<br>
-  버그 수정은 최소 재현과 호출 흐름 추적 없이 패치하지 않고, 같은 수정이 2회 연속 실패하면 전제부터 다시 봅니다.<br>
-  버그·보안·파서·설정 병합 로직은 실패 테스트(Red)를 먼저 확인한 뒤 통과(Green)를 검증합니다.
+- **토큰 절약 프리셋 (`balanced`, `token-saver`, `quality-first`).**<br>
+  규칙 파일을 직접 뜯지 않고 Scope Gate 범위, 워커 effort 상한, Gate 2 리뷰 강도를 제어합니다.<br>
+  T3 목록에서 고른 `Prefer` / `Tight-Quota` / `Avoid` 패턴과 함께 동작합니다.
 
-- **증거 없이는 완료하지 않음 (Gate 1~3).**<br>
-  워커가 "완료"라고 보고해도 메인이 직접 소유 파일 이탈 diff, 테스트 삭제·완화·skip 여부, 테스트 `exit 0`를 확인합니다.<br>
-  중요 변경은 구현 워커와 분리된 Fresh Context 리뷰어(Pool 1 최상위 GPT 기본)의 독립 리뷰를 거칩니다.
+- **원인 증명, 선별적 Red-Green & 증거 기반 Gate 1~3.**<br>
+  버그 수정은 최소 재현·호출 추적 후 패치하며 2회 연속 실패 시 전제부터 재검토합니다.<br>
+  워커 보고를 맹신하지 않고 메인이 소유 파일 이탈 diff, 테스트 삭제·완화·skip 여부, 테스트 `exit 0`를 직접 검증한 뒤 Fresh Context `T2` 독립 리뷰어(가용 시 다른 모델 패밀리 우선)를 거칩니다.
 
 - **비파괴 설치 & 100% 오프라인.**<br>
-  `~/.gemini/GEMINI.md`의 마커 블록과 `t3-autonomous-orchestrator` 스킬·캐시만 설치하고, T3 Antigravity 경로를 자동 동기화합니다.<br>
-  기존 `GEMINI.md` 문장과 최초 원본 백업(`.t3orch.bak`), `~/.codex/config.toml`, MCP 설정은 절대 훼손하지 않습니다.
-
-<br>
-
-## Customize for your setup
-
-이 키트는 **그대로 쓰기보다 본인 구독 조합에 맞게 개조해 쓰는 출발점**입니다.
-
-- **작성자 기본 구성**: Google AI Pro 1개(Gemini 지휘 + Claude 비상 전용) + ChatGPT Plus 3개(Codex 주력 Pool 1)
-- **Claude 한도가 넉넉하다면**: `SKILL.md`와 `routing-guide.md`에서 Gate 2 기본 리뷰를 Pool 2(Claude)로 올리면 됩니다.
-- **단일 프로바이더만 쓴다면**: `routing-guide.md`에서 사용하는 1개 풀의 경량/표준/최상위 티어 라우팅만 남기세요.
-- **프록시·커스텀 모델 접두어를 쓰고 있다면**: `gemini-rule-block.md`와 `routing-guide.md`의 `Hard Deny` 목록에 제외할 접두어(예: 개인 프록시·실험용 모델 prefix)를 추가하거나 허용 규칙에 맞게 조정하세요.
-- **응답 언어**: 설치되는 템플릿은 토큰 효율을 위해 영문으로 작성되어 있으며, 에이전트가 **사용자의 언어로 응답하도록(`Reply in the user's language`)** 명시되어 있습니다.
-- 템플릿을 수정한 뒤 `node bin/cli.mjs install --force`를 실행하면 로컬 환경에 그대로 재반영됩니다.
+  기존 `GEMINI.md` / `CLAUDE.md` / `AGENTS.md` 문장과 최초 원본 백업(`.t3orch.bak`)을 보존합니다.<br>
+  `~/.codex/config.toml` 및 MCP 설정은 절대 건드리지 않습니다.
 
 <br>
 
 ## Details
 
 <details>
-<summary><b>Install options & CLI</b></summary>
+<summary><b>CLI 레퍼런스</b></summary>
 
-### OS별 설치
-- **Windows (PowerShell 5.1 / 7)**: `.\install.ps1` *(정책 차단 시 `powershell -ExecutionPolicy Bypass -File .\install.ps1`)*
-- **macOS / Linux**: `chmod +x install.sh && ./install.sh`
-- **직접 실행** (Node.js 20+ 필요):
-  ```sh
-  node bin/cli.mjs install                 # 설치
-  node bin/cli.mjs doctor                  # 마커·스킬·캐시·T3 동기화 상태 진단
-  node bin/cli.mjs uninstall               # 마커 블록·오케스트레이터 스킬 제거 (기존 문장·캐시 보존)
-  ```
+### 커맨드
+```sh
+node bin/cli.mjs install [options]     # 공용 저장소·정책·선택 하네스 진입점 설치
+node bin/cli.mjs config [options]      # 화살표 UI 또는 플래그로 정책/하네스 변경
+node bin/cli.mjs doctor                # 공용 저장소·정책·하네스 마커·스킬·T3 감지 상태 진단
+node bin/cli.mjs uninstall [--force]   # 하네스 마커·스킬 제거 (--force 시 ~/.t3-lite-orch 캐시까지 삭제)
+```
 
-### CLI 옵션
+### 옵션
 | 옵션 | 동작 |
 |---|---|
-| `--target-home <path>` | 기본 홈 대신 지정 경로에 설치 (격리 테스트용) |
-| `--dry-run` | 실제 파일 쓰기 없이 예정 내역만 출력 |
-| `--force` | 설치 시 기존 `orchestrator-cache` 덮어쓰기 / 제거 시 `orchestrator-cache`까지 삭제 |
-| `--skip-t3-sync` | T3 Antigravity(`~/.t3/userdata/providers/antigravity/*/config/skills`) 동기화 생략 |
+| `--preset <name>` | `balanced` \| `token-saver` \| `quality-first` |
+| `--hosts <csv>` | 연결할 하네스 목록 (`antigravity,claude,codex`) |
+| `--prefer <csv>` | 우선 사용할 모델/프로바이더 (예: `codex/*`) |
+| `--tight-quota <csv>` | 아껴 쓸 모델/프로바이더 (예: `antigravity/claude-*`) |
+| `--avoid <csv>` | 자동 선택에서 제외할 모델/프로바이더 |
+| `--interactive` | 대화형 화살표 마법사 강제 실행 |
+| `--yes`, `-y` | 대화형 질문 생략하고 기본값/플래그 적용 |
+| `--show` | 현재 `policy.md` 출력 (`config`와 함께 사용) |
+| `--target-home <path>` | 기본 홈 대신 지정 경로 사용 (격리 테스트용) |
+| `--dry-run` | 실제 파일 쓰기/삭제 없이 예정 내역만 출력 |
+| `--force` | 설치 시 기존 캐시 덮어쓰기 / 제거 시 캐시까지 삭제 |
+| `--skip-t3-sync` | `~/.t3/userdata/providers/antigravity/*/config/skills` 동기화 생략 |
 | `--help`, `-h` | 도움말 출력 |
 
 </details>
 
 <details>
-<summary><b>Reference (files & safety)</b></summary>
+<summary><b>설치 구조 & 안전성 보장</b></summary>
 
-### 설치되는 파일
-- `~/.gemini/GEMINI.md` — `<!-- t3-autonomous-orchestrator:start/end -->` 마커 블록만 비파괴 병합
-- `~/.gemini/config/skills/t3-autonomous-orchestrator/` — `SKILL.md`, `references/routing-guide.md`, `references/brief-templates.md`
-- `~/.gemini/orchestrator-cache/` — `models.md` (30일 TTL), `outcomes.md` (최대 40행)
-- `~/.t3/userdata/providers/antigravity/*/config/skills` — T3 런타임 경로 발견 시 자동 동기화
-
-### 개조할 때 수정할 파일
-| 목적 | 파일 |
-|---|---|
-| 상시 주입 3-풀 쿼터 경계 · Scope Gate 규칙 | [templates/gemini-rule-block.md](templates/gemini-rule-block.md) |
-| 티어 매트릭스 · Gate 2 기본 리뷰 풀 · 페일오버 | [templates/orchestrator-skill/SKILL.md](templates/orchestrator-skill/SKILL.md), [templates/orchestrator-skill/references/routing-guide.md](templates/orchestrator-skill/references/routing-guide.md) |
-| 워커 지시서 템플릿 | [templates/orchestrator-skill/references/brief-templates.md](templates/orchestrator-skill/references/brief-templates.md) |
-| 모델 우선순위 · 벤치마크 메모 | [templates/orchestrator-cache/models.md](templates/orchestrator-cache/models.md) |
+### 설치되는 경로
+- `~/.t3-lite-orch/skills/t3-autonomous-orchestrator/` — 단일 원본 (`SKILL.md`, `references/routing-guide.md`, `references/brief-templates.md`)
+- `~/.t3-lite-orch/cache/` — `policy.md`, `models.md` (30일 TTL), `outcomes.md` (최대 40행)
+- 선택한 하네스 진입점 (비파괴 마커 블록 + 스킬 단위 링크/복사, 다른 로컬 스킬 무접촉):
+  - `antigravity`: `~/.gemini/GEMINI.md`, `~/.gemini/config/skills/t3-autonomous-orchestrator`, `~/.t3/userdata/providers/antigravity/*/config/skills`
+  - `claude`: `~/.claude/CLAUDE.md`, `~/.claude/skills/t3-autonomous-orchestrator`
+  - `codex`: `~/.codex/AGENTS.md`, `~/.agents/skills/t3-autonomous-orchestrator`
 
 ### 안전성 보장 & 테스트
-- 개인 데이터·시크릿·로컬 경로 0건, 외부 npm 의존성 0개
-- `~/.codex/config.toml` 및 `mcp_config.json` 무접촉
-- 최초 수정 전 `.t3orch.bak` 원본 백업 생성(재설치·제거 시 덮어쓰기 금지)
-- 자체 검증: `npm test` (격리 임시 홈 기반 단위·E2E 테스트)
+- 외부 npm 의존성 0개, 개인 데이터·시크릿·로컬 경로 하드코딩 0건
+- T3 시크릿 저장소 미접근, `~/.codex/config.toml` 및 `mcp_config.json` 무접촉
+- 예기치 않은 심볼릭 링크·타깃 홈 외부 경로 쓰기 차단
+- 최초 수정 전 `<file>.t3orch.bak` 원본 백업 불변 보존
+- 자체 검증: `npm test` (임시 홈 격리 단위·E2E 테스트, 화살표 UI 및 심볼릭 링크 보안 검증 포함)
 
 </details>
 

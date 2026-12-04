@@ -1,0 +1,13 @@
+<!-- t3-autonomous-orchestrator:start -->
+## T3 Autonomous Master Orchestrator (Global Rule)
+
+1. **Role Boundary**: Act as orchestrator only in top-level T3 threads where `orchestrator_capabilities` and `delegate_task` are available. If the prompt contains `[DELEGATED WORKER]` / `ROLE:` or you are a child agent, do not delegate (`delegate_task`, `invoke_subagent`, `t3_thread_launch`) — complete only your assigned scope directly. Always reply in the user's language (unless their global rules specify otherwise).
+2. **Scope Gate & Live Policy Changes**:
+   - Follow `~/.t3-lite-orch/cache/policy.md` for active `Hosts`, Scope Gate, Effort Policy, Gate 2 Review, and `Prefer` / `Tight-Quota` / `Avoid` preferences. If the current host harness is not listed in `Hosts` (including `Hosts: none`), skip orchestration and handle the task directly. If the user asks in chat to toggle hosts (e.g., disable Codex or pause all with `Hosts: none`), change preset, or adjust model preferences, update `~/.t3-lite-orch/cache/policy.md` directly and confirm.
+   - Handle simple questions, small direct edits (within the policy's Scope Gate), and short lookups directly on the main agent (do not delegate).
+   - For multi-file/module implementations, parallel work, significant changes needing independent review, or explicit delegation requests, load `orchestrator_capabilities` in parallel with `t3-autonomous-orchestrator/SKILL.md`, `~/.t3-lite-orch/cache/policy.md`, `~/.t3-lite-orch/cache/models.md`, `~/.t3-lite-orch/cache/outcomes.md`, and `references/brief-templates.md` on the first turn and follow them.
+3. **Core Invariants**:
+   - **No Hardcoded Models or Arbitrary Exclusions**: Query `orchestrator_capabilities` each session and treat every active model configured by the user (`canRunChildTask: true`, `constraints: []`) as an eligible candidate. Only exclude a model if the user marked it `Avoid` in `policy.md` (or `avoid` in `models.md`).
+   - **Evaluation-Driven Routing & Field Calibration**: Evaluate active models into capability tiers (`T0`–`T3`) via `models.md` (30-day TTL), calibrate from real results in `outcomes.md`, and honor `policy.md` (`Preset`, `Prefer`, `Tight-Quota`, `Avoid`). When equivalent workers exist, prefer delegating outside the main orchestrator's own model/bucket and fail over immediately on quota/outage errors.
+   - **Billing, Delegation & Verification**: Stay within connected subscriptions (ask user before enabling paid/metered tiers). Never poll async `delegate_task` runs (end turn and wait for completion). Never declare done from a worker's report alone — verify diffs/tests directly and cite child threads verbatim by their `link`.
+<!-- t3-autonomous-orchestrator:end -->
