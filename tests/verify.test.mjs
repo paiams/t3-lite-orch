@@ -188,3 +188,39 @@ test('invalid repository and invalid explicit ref throw', t => {
   rmSync(path.join(repo, '.git'), { recursive: true, force: true });
   assert.throws(() => verify());
 });
+
+test('reports sorted warnings from each Git state and fails only in strict mode', t => {
+  const { repo, git, put, commit, verify } = fixture(t);
+  const file = 'tests/example.js';
+  const original = 'describe.todo("existing");\n';
+  put(file, original);
+  commit();
+  put(file, original + 'test.skip(fn);\n');
+  commit();
+  put(file, original + 'it.only(fn);\n');
+  git('add', file);
+  const long = 't.skip("' + 'x'.repeat(150) + '");';
+  put(file, original + [long, long, ' // fit(fn)', '/* xit(fn) */', '* test.only(fn)', '# @Disabled'].join('\n'));
+  put('tests/ignore.rs', '  #[ignore]\n');
+  const expected = [
+    { file, rule: 'focus-marker', snippet: 'it.only(fn);' },
+    { file, rule: 'skip-marker', snippet: long.slice(0, 120) },
+    { file, rule: 'skip-marker', snippet: 'test.skip(fn);' },
+    { file: 'tests/ignore.rs', rule: 'skip-marker', snippet: '#[ignore]' },
+  ];
+  const base = 'HEAD~1';
+  const result = verify({ base });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.testWarnings, expected);
+  assert.match(result.summary, /, 4 test warnings$/);
+  assert.equal(verify({ base, strict: true }).ok, false);
+
+  const url = new URL('../src/verify.mjs', import.meta.url).href;
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e',
+    `import {runVerify} from ${JSON.stringify(url)}; runVerify({base:'HEAD~1',strict:true})`],
+  { cwd: repo, encoding: 'utf8' });
+  assert.equal(run.status, 1, run.stderr);
+  for (const { file, rule, snippet } of expected) {
+    assert.ok(run.stdout.split(/\r?\n/).includes(`Warning (${rule}): ${file}: ${snippet}`));
+  }
+});
