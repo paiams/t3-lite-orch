@@ -1,4 +1,6 @@
-export const VALID_HOSTS = ['antigravity', 'claude', 'codex']
+import { SUPPORTED_HOSTS } from './t3-discovery.mjs'
+
+export const VALID_HOSTS = SUPPORTED_HOSTS.map(host => host.id)
 
 export const PRESETS = {
   balanced: {
@@ -59,18 +61,23 @@ export function normalizeList(input) {
   return [...new Set(list.filter(item => item && !/^(?:none|\(none\))$/i.test(item)))]
 }
 
+export function normalizeHosts(input) {
+  if (input === null || (typeof input !== 'string' && !Array.isArray(input))) {
+    throw new Error(`Invalid policy hosts: ${input}`)
+  }
+  const normalizedHosts = [...new Set(normalizeList(input).map(host => host === 'gemini' ? 'antigravity' : host))]
+  if (normalizedHosts.some(host => !VALID_HOSTS.includes(host))) {
+    throw new Error(`Invalid policy hosts: ${input}`)
+  }
+  return normalizedHosts
+}
+
 export function normalizePolicy(input = {}) {
   const { preset, hosts, prefer, tightQuota, avoid, scopeGate, effortPolicy, reviewPolicy } = { ...DEFAULT_POLICY, ...input }
   if (typeof preset !== 'string' || !Object.hasOwn(PRESETS, preset)) {
     throw new Error(`Invalid policy preset: ${preset}`)
   }
-  if (hosts === null || (typeof hosts !== 'string' && !Array.isArray(hosts))) {
-    throw new Error(`Invalid policy hosts: ${hosts}`)
-  }
-  const normalizedHosts = [...new Set(normalizeList(hosts).map(host => host === 'gemini' ? 'antigravity' : host))]
-  if (normalizedHosts.some(host => !VALID_HOSTS.includes(host))) {
-    throw new Error(`Invalid policy hosts: ${hosts}`)
-  }
+  const normalizedHosts = normalizeHosts(hosts)
   const presetDefaults = PRESETS[preset]
   const overrides = {}
   const projects = input?.projects

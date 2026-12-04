@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { DEFAULT_POLICY, PRESETS, VALID_HOSTS, normalizeList, normalizePolicy, parsePolicyMd, renderPolicyMd, resolvePolicyForProject } from '../src/policy.mjs'
+import { DEFAULT_POLICY, PRESETS, VALID_HOSTS, normalizeHosts, normalizeList, normalizePolicy, parsePolicyMd, renderPolicyMd, resolvePolicyForProject } from '../src/policy.mjs'
 import { SUPPORTED_HOSTS, buildModelChoiceItems, discoverHosts, discoverT3Providers, getDefaultHosts } from '../src/t3-discovery.mjs'
 
 function tempHome(t) {
@@ -89,7 +89,10 @@ test('normalizes lists in input order and omits empty and none values', () => {
 })
 
 test('validates presets and host IDs and deduplicates the Gemini alias', () => {
-  assert.deepEqual(VALID_HOSTS, ['antigravity', 'claude', 'codex'])
+  assert.deepEqual(VALID_HOSTS, SUPPORTED_HOSTS.map(host => host.id))
+  assert.deepEqual(normalizeHosts('gemini, codex, antigravity'), ['antigravity', 'codex'])
+  assert.deepEqual(normalizeHosts('none'), [])
+  assert.throws(() => normalizeHosts('unknown'), /host/i)
   assert.deepEqual(normalizePolicy(), { preset: 'balanced', hosts: ['antigravity'], prefer: [], tightQuota: [], avoid: [] })
   assert.deepEqual(normalizePolicy({
     preset: 'token-saver', hosts: 'gemini, codex, antigravity', prefer: 'codex/*', tightQuota: null, avoid: [' none '],

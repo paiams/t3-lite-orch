@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util';
 import { runConfig, runDoctor, runInstall, runSync, runUninstall } from '../src/installer.mjs';
-import { PRESETS, VALID_HOSTS, normalizeList } from '../src/policy.mjs';
+import { PRESETS, normalizeHosts } from '../src/policy.mjs';
 import { runVerify } from '../src/verify.mjs';
 
 class UsageError extends Error {}
@@ -75,9 +75,10 @@ try {
       throw new UsageError(`Invalid policy preset: ${values.preset}`);
     }
     if (values.hosts !== undefined) {
-      const hosts = normalizeList(values.hosts).map(host => (host === 'gemini' ? 'antigravity' : host));
-      if (hosts.some(host => !VALID_HOSTS.includes(host))) {
-        throw new UsageError(`Invalid policy hosts: ${values.hosts}`);
+      try {
+        normalizeHosts(values.hosts);
+      } catch (error) {
+        throw new UsageError(error.message);
       }
     }
     const camelOptions = Object.fromEntries(
