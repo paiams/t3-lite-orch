@@ -31,7 +31,12 @@ export const PRESETS = {
 
 export const DEFAULT_POLICY = { preset: 'balanced', hosts: ['antigravity'], prefer: [], tightQuota: [], avoid: [] }
 
-function projectKey(value) {
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && [Object.prototype, null].includes(Object.getPrototypeOf(value))
+}
+
+export function projectKey(value) {
+  if (typeof value !== 'string') throw new Error('Empty project name in override')
   const path = value.trim().replaceAll('\\', '/')
   if (!path) throw new Error('Empty project name in override')
   if (/^(?:[a-z]:)?\/+$/i.test(path)) return path.replace(/\/+$/, '/')
@@ -39,6 +44,7 @@ function projectKey(value) {
 }
 
 function normalizeProject(entry) {
+  if (!isPlainObject(entry)) throw new Error('Invalid project override entry')
   const result = {}
   for (const [key, value] of Object.entries(entry)) {
     const normKey = key.trim().toLowerCase()
@@ -46,8 +52,11 @@ function normalizeProject(entry) {
       if (typeof value !== 'string' || !Object.hasOwn(PRESETS, value.trim())) throw new Error('Invalid project preset: ' + value)
       result.preset = value.trim()
     } else if (['prefer', 'tight-quota', 'tightquota', 'avoid'].includes(normKey)) {
+      if (typeof value !== 'string' && (!Array.isArray(value) || !value.every(item => typeof item === 'string'))) {
+        throw new Error('Invalid project override value for ' + key)
+      }
       const targetKey = normKey === 'tight-quota' || normKey === 'tightquota' ? 'tightQuota' : normKey
-      result[targetKey] = normalizeList([value ?? ''].flat().flatMap(item => item.split(/[|;]/)))
+      result[targetKey] = normalizeList([value].flat().flatMap(item => item.split(/[|;]/)))
     } else {
       throw new Error('Unknown project override key: ' + key)
     }
@@ -81,7 +90,7 @@ export function normalizePolicy(input = {}) {
   const presetDefaults = PRESETS[preset]
   const overrides = {}
   const projects = input?.projects
-  if (projects && [Object.prototype, null].includes(Object.getPrototypeOf(projects)) && Object.keys(projects).length) {
+  if (isPlainObject(projects) && Object.keys(projects).length) {
     overrides.projects = Object.fromEntries(Object.entries(projects).map(([key, entry]) => [projectKey(key), normalizeProject(entry)]))
   }
   for (const [key, value] of [['scopeGate', scopeGate], ['effortPolicy', effortPolicy], ['reviewPolicy', reviewPolicy]]) {
@@ -210,4 +219,66 @@ export function resolvePolicyForProject(policy, projectPath, { caseInsensitive =
     delete base.reviewPolicy
   }
   return normalizePolicy({ ...base, ...entry })
+}
+
+function resolveCanonicalKey(canonicalPath, targetKey, rawKey) {
+  const direct = canonicalPath(targetKey)
+  const resolved = direct === undefined && typeof rawKey === 'string' && rawKey !== targetKey ? canonicalPath(rawKey) : direct
+  return typeof resolved === 'string' && resolved.trim() ? projectKey(resolved) : resolved
+}
+
+function findProjectOverrideKey(projects, targetKey, rawKey, { caseInsensitive = process.platform === 'win32', canonicalPath } = {}) {
+  if (!projects) return null
+  const isPathKey = targetKey.includes('/')
+  const candidates = Object.keys(projects).filter(existingKey => existingKey.includes('/') === isPathKey)
+  const exact = candidates.find(existingKey => existingKey === targetKey)
+  if (exact !== undefined) return exact
+  const allowFold = caseInsensitive || /^[a-z]:\//i.test(targetKey)
+  if (allowFold) {
+    const lower = targetKey.toLowerCase()
+    const folded = candidates.find(existingKey => existingKey.toLowerCase() === lower)
+    if (folded !== undefined) return folded
+  }
+  if (isPathKey && typeof canonicalPath === 'function') {
+    const canonical = resolveCanonicalKey(canonicalPath, targetKey, rawKey)
+    if (canonical) {
+      const alias = candidates.find(existingKey => resolveCanonicalKey(canonicalPath, existingKey) === canonical)
+      if (alias !== undefined) return alias
+    }
+  }
+  return null
+}
+
+export function setProjectOverride(policy, key, patch, { caseInsensitive = process.platform === 'win32', canonicalPath } = {}) {
+  const normalized = normalizePolicy(policy)
+  const targetKey = projectKey(key)
+  if (!isPlainObject(patch) || Object.keys(patch).length === 0) {
+    throw new Error('Project override patch must be a non-empty plain object')
+  }
+  const normalizedPatch = normalizeProject(patch)
+  const matchedKey = findProjectOverrideKey(normalized.projects, targetKey, key, { caseInsensitive, canonicalPath })
+  const entryKey = matchedKey ?? targetKey
+  const nextProjects = {
+    ...normalized.projects,
+    [entryKey]: {
+      ...normalized.projects?.[entryKey],
+      ...normalizedPatch,
+    },
+  }
+  return normalizePolicy({ ...normalized, projects: nextProjects })
+}
+
+export function removeProjectOverride(policy, key, { caseInsensitive = process.platform === 'win32', canonicalPath } = {}) {
+  const normalized = normalizePolicy(policy)
+  const targetKey = projectKey(key)
+  const matchedKey = findProjectOverrideKey(normalized.projects, targetKey, key, { caseInsensitive, canonicalPath })
+  if (matchedKey === null) {
+    return { policy: normalized, removed: false, matchedKey: null }
+  }
+  const { [matchedKey]: _, ...remainingProjects } = normalized.projects
+  const { projects: _projects, ...basePolicy } = normalized
+  const nextPolicy = Object.keys(remainingProjects).length > 0
+    ? normalizePolicy({ ...basePolicy, projects: remainingProjects })
+    : normalizePolicy(basePolicy)
+  return { policy: nextPolicy, removed: true, matchedKey }
 }
