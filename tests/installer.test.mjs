@@ -915,7 +915,9 @@ test('config --repo creates, merges, resolves, dry-runs, supports bare project n
   assert.match(drySet.stdout, /Would update project override for bare-service in /);
   assert.equal(read(policyPath), savedBeforeDry);
 
-  // Bare project name override (non-existent on disk, no path separators)
+  // Bare project name stays a basename override even when a matching directory exists in cwd
+  const localDir = path.join(home, 'bare-service');
+  fs.mkdirSync(localDir, { recursive: true });
   const bareSet = runCli(home, ['config', '--repo', 'bare-service', '--preset', 'token-saver', '--avoid', 'claude/*']);
   assert.equal(bareSet.status, 0, bareSet.stderr);
   assert.match(read(policyPath), /^- bare-service: preset=token-saver, avoid=claude\/\*$/m);
@@ -923,6 +925,11 @@ test('config --repo creates, merges, resolves, dry-runs, supports bare project n
   assert.equal(bareShown.status, 0, bareShown.stderr);
   assert.match(bareShown.stdout, /^- Preset: token-saver$/m);
   assert.match(bareShown.stdout, /^- Avoid: claude\/\*$/m);
+
+  // Operator notes and extra sections in policy.md survive config --repo writes and --unset
+  fs.appendFileSync(policyPath, '\n### Notes\n- operator memo\n', 'utf8');
+  assert.equal(runCli(home, ['config', '--repo', 'bare-service', '--prefer', 'codex/*']).status, 0);
+  assert.match(read(policyPath), /### Notes\n- operator memo/);
 
   // --unset on non-existent project leaves policy untouched
   const beforeMissUnset = read(policyPath);
@@ -944,11 +951,12 @@ test('config --repo creates, merges, resolves, dry-runs, supports bare project n
   assert.doesNotMatch(read(policyPath), /bare-service/);
   assert.match(read(policyPath), /## Project Overrides/);
 
-  // Removing the last project override entry (via alias/nested path) omits ## Project Overrides section
+  // Removing the last project override entry (via alias/nested path) omits ## Project Overrides section while keeping Notes
   const removedLast = runWithGit(backendCli, ['config', '--repo', aliasDir, '--unset']);
   assert.equal(removedLast.status, 0, removedLast.stderr);
   assert.match(removedLast.stdout, /Removed project override .*payments-service from /);
   assert.doesNotMatch(read(policyPath), /## Project Overrides/);
+  assert.match(read(policyPath), /### Notes\n- operator memo/);
 });
 
 test('installed backend CLI verify --strict fails on test warnings while default mode passes', t => {
@@ -1055,13 +1063,40 @@ test('doctor reports Drift check: OK on clean install and diagnoses CLI, store s
   assert.match(storeSkillDriftDoc.stdout, /^Drift check: 1 issue\(s\) detected$/m);
   assert.equal(runCli(home, ['install', '--hosts', 'antigravity,claude']).status, 0);
 
-  // 4. Drifted active host marker
+  // 4. Extra trailing blank lines outside marker block are NOT drift, while edits inside marker ARE drift
   const geminiMd = path.join(home, '.gemini/GEMINI.md');
+  fs.appendFileSync(geminiMd, '\n\n', 'utf8');
+  const trailingBlankDoc = runCli(home, ['doctor']);
+  assert.equal(trailingBlankDoc.status, 0);
+  assert.match(trailingBlankDoc.stdout, /antigravity marker .* present \(up to date\)/);
+  assert.match(trailingBlankDoc.stdout, /^Drift check: OK$/m);
+
   fs.writeFileSync(geminiMd, read(geminiMd).replace('Role Boundary', 'Modified Boundary'), 'utf8');
   const markerDriftDoc = runCli(home, ['doctor']);
   assert.equal(markerDriftDoc.status, 0);
   assert.match(markerDriftDoc.stdout, /antigravity marker .* present \(drifted — run "t3-lite-orch install" to update\)/);
   assert.match(markerDriftDoc.stdout, /^Drift check: 1 issue\(s\) detected$/m);
+
+  // Unreadable rule path (directory at GEMINI.md -> EISDIR) reports marker ERROR and continues diagnostics with exit 0
+  fs.rmSync(geminiMd, { force: true });
+  fs.mkdirSync(geminiMd);
+  const eisdirDoc = runCli(home, ['doctor']);
+  assert.equal(eisdirDoc.status, 0, eisdirDoc.stderr);
+  assert.match(eisdirDoc.stdout, /antigravity marker ERROR:.*GEMINI\.md/);
+  assert.match(eisdirDoc.stdout, /claude marker .* present \(up to date\)/);
+  assert.match(eisdirDoc.stdout, /^Drift check: 1 issue\(s\) detected$/m);
+  fs.rmSync(geminiMd, { recursive: true, force: true });
+
+  // Symlinked host rule parent reports marker ERROR (matching sync/install symlink guard)
+  const linkedGeminiParent = path.join(home, 'linked-gemini-dir');
+  fs.cpSync(path.join(home, '.gemini'), linkedGeminiParent, { recursive: true });
+  fixture(path.join(linkedGeminiParent, 'GEMINI.md'), read(path.join(root, orchestrator.ruleBlockTemplate)));
+  fs.rmSync(path.join(home, '.gemini'), { recursive: true, force: true });
+  fs.symlinkSync(linkedGeminiParent, path.join(home, '.gemini'), process.platform === 'win32' ? 'junction' : 'dir');
+  const linkedMarkerDoc = runCli(home, ['doctor']);
+  assert.equal(linkedMarkerDoc.status, 0, linkedMarkerDoc.stderr);
+  assert.match(linkedMarkerDoc.stdout, /antigravity marker ERROR:.*Unexpected symlink/);
+  fs.rmSync(path.join(home, '.gemini'), { force: true });
   assert.equal(runCli(home, ['install', '--hosts', 'antigravity,claude']).status, 0);
 
   // 5. Synced copy vs drifted copy skill
@@ -1091,15 +1126,21 @@ test('doctor reports Drift check: OK on clean install and diagnoses CLI, store s
   assert.match(brokenLinkDoc.stdout, /\.claude[\\/]skills[\\/]t3-autonomous-orchestrator[\\/]SKILL\.md missing \(broken symlink: /);
   assert.match(brokenLinkDoc.stdout, /^Drift check: 1 issue\(s\) detected$/m);
 
-  // Unexpected symlink pointing to an existing unrelated directory
+  // Unexpected symlink pointing to an existing unrelated directory (reports missing without SKILL.md, present with SKILL.md)
   fs.rmSync(claudeSkillDir, { force: true });
   const otherTarget = path.join(home, 'other-skill-target');
   fs.mkdirSync(otherTarget, { recursive: true });
   fs.symlinkSync(otherTarget, claudeSkillDir, process.platform === 'win32' ? 'junction' : 'dir');
   const unexpectedLinkDoc = runCli(home, ['doctor']);
   assert.equal(unexpectedLinkDoc.status, 0);
-  assert.match(unexpectedLinkDoc.stdout, /\.claude[\\/]skills[\\/]t3-autonomous-orchestrator[\\/]SKILL\.md present \(unexpected symlink: /);
+  assert.match(unexpectedLinkDoc.stdout, /\.claude[\\/]skills[\\/]t3-autonomous-orchestrator[\\/]SKILL\.md missing \(unexpected symlink: /);
   assert.match(unexpectedLinkDoc.stdout, /^Drift check: 1 issue\(s\) detected$/m);
+
+  fixture(path.join(otherTarget, 'SKILL.md'), '# unrelated\n');
+  const unexpectedWithMdDoc = runCli(home, ['doctor']);
+  assert.equal(unexpectedWithMdDoc.status, 0);
+  assert.match(unexpectedWithMdDoc.stdout, /\.claude[\\/]skills[\\/]t3-autonomous-orchestrator[\\/]SKILL\.md present \(unexpected symlink: /);
+  assert.match(unexpectedWithMdDoc.stdout, /^Drift check: 1 issue\(s\) detected$/m);
 
   // Unexpected regular file at skill path
   fs.rmSync(claudeSkillDir, { force: true });

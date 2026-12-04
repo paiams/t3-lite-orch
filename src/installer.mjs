@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { removeMarkerBlock, upsertMarkerBlock } from './config-merge.mjs';
+import { extractMarkerBlock, removeMarkerBlock, upsertMarkerBlock } from './config-merge.mjs';
 import {
   DEFAULT_POLICY,
   PRESETS,
@@ -15,6 +15,7 @@ import {
   renderPolicyMd,
   resolvePolicyForProject,
   setProjectOverride,
+  updatePolicyProjectOverridesMd,
 } from './policy.mjs';
 import { selectMany, selectOne } from './prompt-ui.mjs';
 import {
@@ -68,8 +69,7 @@ function resolveProjectOverrideTarget(repoInput) {
     || trimmed === '..'
     || trimmed.includes('/')
     || trimmed.includes('\\')
-    || path.isAbsolute(trimmed)
-    || fs.existsSync(path.resolve(trimmed));
+    || path.isAbsolute(trimmed);
   if (isPathTarget) {
     return projectKey(resolveRepoRoot(path.resolve(trimmed)));
   }
@@ -686,8 +686,17 @@ async function run(mode, options = {}) {
     let issues = nodeOk ? 0 : 1;
     let activeHosts = DEFAULT_POLICY.hosts;
     let policyClean = false;
-    const rawPolicy = read(policyFile);
-    if (rawPolicy) {
+    let rawPolicy = '';
+    let policyReadError = null;
+    try {
+      rawPolicy = read(policyFile);
+    } catch (error) {
+      policyReadError = error;
+    }
+    if (policyReadError) {
+      console.log('policy.md ERROR:', wrapFileError(policyFile, policyReadError).message);
+      issues++;
+    } else if (rawPolicy) {
       try {
         const parsed = parsePolicyMd(rawPolicy);
         activeHosts = parsed.hosts;
@@ -721,37 +730,42 @@ async function run(mode, options = {}) {
     if (isSelfCliRuntime()) {
       console.log('CLI runtime: self');
     } else {
-      const cliStat = safeLstat(storeCli);
-      if (!cliStat) {
-        console.log('CLI runtime: missing');
-        issues++;
-      } else if (cliStat.isSymbolicLink() || !cliStat.isDirectory()) {
-        const kind = cliStat.isSymbolicLink() ? 'unexpected symlink' : 'unexpected file type';
-        console.log(`CLI runtime: drifted (${kind} at ${storeCli})`);
-        issues++;
-      } else {
-        const cliReasons = [];
-        for (const dir of ['bin', 'src', 'templates']) {
-          const cmp = compareTree(path.join(root, dir), path.join(storeCli, dir), dir);
-          if (cmp.status !== 'up-to-date') cliReasons.push(...cmp.reasons);
-        }
-        const srcManifest = path.join(root, 'manifest.json');
-        const destManifest = path.join(storeCli, 'manifest.json');
-        const manifestStat = safeLstat(destManifest);
-        if (!manifestStat) cliReasons.push('missing manifest.json');
-        else if (manifestStat.isSymbolicLink()) cliReasons.push('unexpected symlink manifest.json');
-        else if (!manifestStat.isFile()) cliReasons.push('unexpected file type manifest.json');
-        else if (read(srcManifest) !== read(destManifest)) cliReasons.push('modified manifest.json');
-
-        for (const entry of fs.readdirSync(storeCli, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-          if (!cliTopLevelEntries.has(entry.name)) cliReasons.push(`extra ${entry.name}`);
-        }
-        if (cliReasons.length === 0) {
-          console.log('CLI runtime: up to date');
-        } else {
-          console.log(`CLI runtime: drifted (${cliReasons.join(', ')})`);
+      try {
+        const cliStat = safeLstat(storeCli);
+        if (!cliStat) {
+          console.log('CLI runtime: missing');
           issues++;
+        } else if (cliStat.isSymbolicLink() || !cliStat.isDirectory()) {
+          const kind = cliStat.isSymbolicLink() ? 'unexpected symlink' : 'unexpected file type';
+          console.log(`CLI runtime: drifted (${kind} at ${storeCli})`);
+          issues++;
+        } else {
+          const cliReasons = [];
+          for (const dir of ['bin', 'src', 'templates']) {
+            const cmp = compareTree(path.join(root, dir), path.join(storeCli, dir), dir);
+            if (cmp.status !== 'up-to-date') cliReasons.push(...cmp.reasons);
+          }
+          const srcManifest = path.join(root, 'manifest.json');
+          const destManifest = path.join(storeCli, 'manifest.json');
+          const manifestStat = safeLstat(destManifest);
+          if (!manifestStat) cliReasons.push('missing manifest.json');
+          else if (manifestStat.isSymbolicLink()) cliReasons.push('unexpected symlink manifest.json');
+          else if (!manifestStat.isFile()) cliReasons.push('unexpected file type manifest.json');
+          else if (read(srcManifest) !== read(destManifest)) cliReasons.push('modified manifest.json');
+
+          for (const entry of fs.readdirSync(storeCli, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+            if (!cliTopLevelEntries.has(entry.name)) cliReasons.push(`extra ${entry.name}`);
+          }
+          if (cliReasons.length === 0) {
+            console.log('CLI runtime: up to date');
+          } else {
+            console.log(`CLI runtime: drifted (${cliReasons.join(', ')})`);
+            issues++;
+          }
         }
+      } catch (error) {
+        console.log('CLI runtime ERROR:', wrapFileError(storeCli, error).message);
+        issues++;
       }
     }
 
@@ -777,7 +791,8 @@ async function run(mode, options = {}) {
           return { label: `missing (broken symlink: ${skillParent}${target ? ' -> ' + target : ''})`, ok: false };
         }
         if (!allowedParentTargets.some(allowed => isLinkedTo(skillParent, allowed))) {
-          return { label: `present (unexpected symlink: ${skillParent}${target ? ' -> ' + target : ''})`, ok: false };
+          const status = fs.existsSync(skillMd) ? 'present' : 'missing';
+          return { label: `${status} (unexpected symlink: ${skillParent}${target ? ' -> ' + target : ''})`, ok: false };
         }
         if (isLinkedTo(skillParent, storeSkills)) {
           return fs.existsSync(skillMd) && safeLstat(skillMd)?.isFile()
@@ -796,7 +811,8 @@ async function run(mode, options = {}) {
           return { label: `missing (broken symlink: ${skillDir}${target ? ' -> ' + target : ''})`, ok: false };
         }
         if (!isLinkedTo(skillDir, storeSkill)) {
-          return { label: `present (unexpected symlink: ${skillDir}${target ? ' -> ' + target : ''})`, ok: false };
+          const status = fs.existsSync(skillMd) ? 'present' : 'missing';
+          return { label: `${status} (unexpected symlink: ${skillDir}${target ? ' -> ' + target : ''})`, ok: false };
         }
         return fs.existsSync(skillMd) && safeLstat(skillMd)?.isFile()
           ? { label: 'present (linked)', ok: true }
@@ -819,23 +835,22 @@ async function run(mode, options = {}) {
       return { label: `present (drifted copy: ${cmp.reasons.join(', ')})`, ok: false };
     }
 
+    const expectedRuleBlock = upsertMarkerBlock('', ruleBlock, ...markers).content.trim().replace(/\r\n/g, '\n');
     for (const hostId of activeHosts) {
       const host = HOST_BY_ID[hostId];
       const rulePath = path.join(home, host.ruleRelPath);
-      const rawRule = read(rulePath);
       try {
-        const stripped = removeMarkerBlock(rawRule, ...markers);
-        if (!stripped.removed) {
+        checkPath(rulePath);
+        const rawRule = read(rulePath);
+        const existingBlock = extractMarkerBlock(rawRule, ...markers);
+        if (existingBlock === null) {
           console.log(`${hostId} marker (${rulePath}) missing`);
           issues++;
+        } else if (existingBlock.replace(/\r\n/g, '\n') === expectedRuleBlock) {
+          console.log(`${hostId} marker (${rulePath}) present (up to date)`);
         } else {
-          const check = upsertMarkerBlock(rawRule, ruleBlock, ...markers);
-          if (check.action === 'unchanged') {
-            console.log(`${hostId} marker (${rulePath}) present (up to date)`);
-          } else {
-            console.log(`${hostId} marker (${rulePath}) present (drifted — run "t3-lite-orch install" to update)`);
-            issues++;
-          }
+          console.log(`${hostId} marker (${rulePath}) present (drifted — run "t3-lite-orch install" to update)`);
+          issues++;
         }
       } catch (error) {
         console.log(`${hostId} marker ERROR:`, wrapFileError(rulePath, error).message);
@@ -963,7 +978,7 @@ async function run(mode, options = {}) {
           return;
         }
         assertWritableFile(policyFile);
-        write(policyFile, renderPolicyMd(nextPolicy));
+        write(policyFile, updatePolicyProjectOverridesMd(rawExisting, nextPolicy));
         console.log((dryRun ? 'Would remove project override ' : 'Removed project override ') + matchedKey + ' from ' + policyFile);
         return;
       }
@@ -971,7 +986,7 @@ async function run(mode, options = {}) {
       const targetKey = resolveProjectOverrideTarget(options.repo);
       const nextPolicy = setProjectOverride(base, targetKey, patch, { canonicalPath });
       assertWritableFile(policyFile);
-      write(policyFile, renderPolicyMd(nextPolicy));
+      write(policyFile, updatePolicyProjectOverridesMd(rawExisting, nextPolicy));
       console.log((dryRun ? 'Would update project override for ' : 'Updated project override for ') + targetKey + ' in ' + policyFile);
       return;
     }

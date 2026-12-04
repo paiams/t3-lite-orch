@@ -37,6 +37,7 @@ function isPlainObject(value) {
 
 export function projectKey(value) {
   if (typeof value !== 'string') throw new Error('Empty project name in override')
+  if (/[\r\n]/.test(value)) throw new Error('Invalid project name in override: newlines are not allowed')
   const path = value.trim().replaceAll('\\', '/')
   if (!path) throw new Error('Empty project name in override')
   if (/^(?:[a-z]:)?\/+$/i.test(path)) return path.replace(/\/+$/, '/')
@@ -66,7 +67,7 @@ function normalizeProject(entry) {
 
 export function normalizeList(input) {
   const items = Array.isArray(input) ? input : [input ?? '']
-  const list = items.flatMap(item => item.split(',')).map(item => item.trim())
+  const list = items.flatMap(item => item.split(/[,\r\n]/)).map(item => item.trim())
   return [...new Set(list.filter(item => item && !/^(?:none|\(none\))$/i.test(item)))]
 }
 
@@ -107,6 +108,22 @@ export function normalizePolicy(input = {}) {
   }
 }
 
+function renderProjectOverridesLines(projects) {
+  if (!projects) return []
+  const lines = ['## Project Overrides', '']
+  for (const name of Object.keys(projects).sort()) {
+    const entry = projects[name]
+    const parts = []
+    for (const key of ['preset', 'prefer', 'tightQuota', 'avoid']) {
+      if (!Object.hasOwn(entry, key)) continue
+      const value = key === 'preset' ? entry[key] : entry[key].join('|') || 'none'
+      parts.push((key === 'tightQuota' ? 'tight-quota' : key) + '=' + value)
+    }
+    lines.push('- ' + name + ': ' + parts.join(', '))
+  }
+  return lines
+}
+
 export function renderPolicyMd(policy) {
   const { preset, hosts, prefer, tightQuota, avoid, scopeGate, effortPolicy, reviewPolicy, projects } = normalizePolicy(policy)
   const presetDefaults = PRESETS[preset]
@@ -125,21 +142,74 @@ export function renderPolicyMd(policy) {
     `- Avoid: ${avoid.join(', ') || 'none'}`,
     '',
   ]
-  if (projects) {
-    lines.push('## Project Overrides', '')
-    for (const name of Object.keys(projects).sort()) {
-      const entry = projects[name]
-      const parts = []
-      for (const key of ['preset', 'prefer', 'tightQuota', 'avoid']) {
-        if (!Object.hasOwn(entry, key)) continue
-        const value = key === 'preset' ? entry[key] : entry[key].join('|') || 'none'
-        parts.push((key === 'tightQuota' ? 'tight-quota' : key) + '=' + value)
-      }
-      lines.push('- ' + name + ': ' + parts.join(', '))
-    }
-    lines.push('')
+  const projectLines = renderProjectOverridesLines(projects)
+  if (projectLines.length) {
+    lines.push(...projectLines, '')
   }
   return lines.join('\n')
+}
+
+const projectOverrideBullet = /^\s*-\s*(.+):\s+([^:=\s]+\s*=.*)$|^\s*-\s*(.+?):(?![\\/])\s*(.*?)\s*$/
+
+export function updatePolicyProjectOverridesMd(rawText, policy) {
+  const normalized = normalizePolicy(policy)
+  if (!rawText) return renderPolicyMd(normalized)
+  const eol = rawText.includes('\r\n') ? '\r\n' : '\n'
+  const lines = rawText.replace(/\r\n/g, '\n').split('\n')
+  if (lines.at(-1) === '') lines.pop()
+
+  const sections = []
+  for (let i = 0; i < lines.length; i++) {
+    if (/^\s*##\s+project overrides\s*$/i.test(lines[i])) {
+      let end = lines.length
+      for (let j = i + 1; j < lines.length; j++) {
+        if (/^\s*#{1,6}\s/.test(lines[j])) {
+          end = j
+          break
+        }
+      }
+      sections.push([i, end])
+      i = end - 1
+    }
+  }
+
+  const projectLines = renderProjectOverridesLines(normalized.projects)
+  let nextLines
+  if (sections.length > 0) {
+    const preservedNotes = []
+    for (const [start, end] of sections) {
+      for (let i = start + 1; i < end; i++) {
+        const line = lines[i]
+        if (line.trim() && !projectOverrideBullet.test(line)) preservedNotes.push(line)
+      }
+    }
+    const replacement = projectLines.length
+      ? [...projectLines, ...(preservedNotes.length ? ['', ...preservedNotes] : [])]
+      : preservedNotes
+    const chunks = []
+    let cursor = 0
+    sections.forEach(([start, end], idx) => {
+      const before = lines.slice(cursor, start)
+      while (before.length && before[0] === '') before.shift()
+      while (before.length && before.at(-1) === '') before.pop()
+      if (before.length) chunks.push(before.join('\n'))
+      if (idx === 0 && replacement.length) chunks.push(replacement.join('\n'))
+      cursor = end
+    })
+    const tail = lines.slice(cursor)
+    while (tail.length && tail[0] === '') tail.shift()
+    while (tail.length && tail.at(-1) === '') tail.pop()
+    if (tail.length) chunks.push(tail.join('\n'))
+    nextLines = chunks.join('\n\n')
+  } else {
+    while (lines.length && lines.at(-1) === '') lines.pop()
+    if (projectLines.length) {
+      nextLines = (lines.length ? lines.join('\n') + '\n\n' : '') + projectLines.join('\n')
+    } else {
+      nextLines = lines.join('\n')
+    }
+  }
+  return (nextLines ? nextLines + '\n' : '').replace(/\n/g, eol)
 }
 
 export function parsePolicyMd(text, { requireHosts = false } = {}) {

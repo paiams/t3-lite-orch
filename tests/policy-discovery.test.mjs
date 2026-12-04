@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { DEFAULT_POLICY, PRESETS, VALID_HOSTS, normalizeHosts, normalizeList, normalizePolicy, parsePolicyMd, projectKey, removeProjectOverride, renderPolicyMd, resolvePolicyForProject, setProjectOverride } from '../src/policy.mjs'
+import { DEFAULT_POLICY, PRESETS, VALID_HOSTS, normalizeHosts, normalizeList, normalizePolicy, parsePolicyMd, projectKey, removeProjectOverride, renderPolicyMd, resolvePolicyForProject, setProjectOverride, updatePolicyProjectOverridesMd } from '../src/policy.mjs'
 import { SUPPORTED_HOSTS, buildModelChoiceItems, discoverHosts, discoverT3Providers, getDefaultHosts } from '../src/t3-discovery.mjs'
 
 function tempHome(t) {
@@ -466,4 +466,73 @@ test('removeProjectOverride removes matched entries, omits empty Project Overrid
   // Input policy was never mutated
   assert.deepEqual(initial, snapshot)
   assert.throws(() => removeProjectOverride(DEFAULT_POLICY, '', { caseInsensitive: false }), /empty project/i)
+})
+
+test('rejects newlines in project keys, splits newline-delimited list items cleanly, and updates Project Overrides without losing user notes', () => {
+  assert.throws(() => projectKey('repo\nother'), /newline/i)
+  assert.throws(() => projectKey('repo\rother'), /newline/i)
+
+  const withNewlines = setProjectOverride(DEFAULT_POLICY, 'app', {
+    prefer: 'codex/*\nantigravity/gemini-*',
+    avoid: 'claude/a\r\nclaude/b',
+  })
+  assert.deepEqual(withNewlines.projects.app, {
+    prefer: ['codex/*', 'antigravity/gemini-*'],
+    avoid: ['claude/a', 'claude/b'],
+  })
+  assert.deepEqual(parsePolicyMd(renderPolicyMd(withNewlines)), withNewlines)
+
+  // Surgical update preserves operator notes and sibling markdown sections outside ## Project Overrides
+  const annotated = [
+    renderPolicyMd(DEFAULT_POLICY).trimEnd(),
+    '',
+    'Operator note: keep balanced default.',
+    '',
+    '### Notes',
+    '- custom memo line',
+    '',
+  ].join('\n')
+  const addedMd = updatePolicyProjectOverridesMd(annotated, withNewlines)
+  assert.match(addedMd, /Operator note: keep balanced default\./)
+  assert.match(addedMd, /### Notes\n- custom memo line/)
+  assert.match(addedMd, /## Project Overrides\n\n- app: prefer=codex\/\*\|antigravity\/gemini-\*, avoid=claude\/a\|claude\/b/)
+  assert.deepEqual(parsePolicyMd(addedMd), withNewlines)
+
+  // Updating an existing section keeps following ### Notes intact, and removing all entries drops only ## Project Overrides
+  const withMiddle = [
+    renderPolicyMd(DEFAULT_POLICY).trimEnd(),
+    '',
+    '## Project Overrides',
+    '',
+    '- app: preset=token-saver',
+    '',
+    '### Notes',
+    '- keep this section',
+    '',
+  ].join('\n')
+  const updatedMiddle = updatePolicyProjectOverridesMd(withMiddle, setProjectOverride(DEFAULT_POLICY, 'app', { preset: 'quality-first' }))
+  assert.match(updatedMiddle, /## Project Overrides\n\n- app: preset=quality-first\n\n### Notes\n- keep this section\n$/)
+
+  const clearedMiddle = updatePolicyProjectOverridesMd(updatedMiddle, DEFAULT_POLICY)
+  assert.equal(clearedMiddle.includes('## Project Overrides'), false)
+  assert.match(clearedMiddle, /### Notes\n- keep this section\n$/)
+
+  // Preserves prose/comments inside ## Project Overrides and consolidates duplicate sections on unset
+  const duplicated = [
+    renderPolicyMd(DEFAULT_POLICY).trimEnd(),
+    '',
+    '## Project Overrides',
+    '<!-- team comment -->',
+    'Keep this inline note.',
+    '- app: preset=token-saver',
+    '',
+    '## Project Overrides',
+    '- app: preset=quality-first',
+    '',
+  ].join('\n')
+  const removedDup = updatePolicyProjectOverridesMd(duplicated, DEFAULT_POLICY)
+  assert.equal(removedDup.includes('## Project Overrides'), false)
+  assert.match(removedDup, /<!-- team comment -->/)
+  assert.match(removedDup, /Keep this inline note\./)
+  assert.deepEqual(parsePolicyMd(removedDup), DEFAULT_POLICY)
 })

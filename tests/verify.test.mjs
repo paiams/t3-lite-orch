@@ -224,3 +224,35 @@ test('reports sorted warnings from each Git state and fails only in strict mode'
     assert.ok(run.stdout.split(/\r?\n/).includes(`Warning (${rule}): ${file}: ${snippet}`));
   }
 });
+
+test('ignores markers inside string literals and inline comments while catching real calls with quoted text', t => {
+  const { put, commit, verify } = fixture(t);
+  put('tests/strings.test.mjs', 'test("base", () => {});\n');
+  commit();
+
+  put('tests/strings.test.mjs', [
+    'const sample = "test.skip(fn); it.only(fn); #[ignore]";',
+    'const single = \'describe.skip("x", fn)\';',
+    'const tmpl = `t.skip("reason")`;',
+    'test("ok", { skip: "" }, () => {}); /* test.skip(fn); it.only(fn) */',
+    'test("ok2", () => {}); // do not use test.skip(fn) or it.only(fn)',
+  ].join('\n') + '\n');
+  const clean = verify({ base: 'HEAD', strict: true });
+  assert.equal(clean.ok, true);
+  assert.deepEqual(clean.testWarnings, []);
+
+  put('tests/strings.test.mjs', [
+    'test.skip("it\'s broken", () => {});',
+    'test("with timeout", { timeout: 100, skip: true }, () => {});',
+    'test("with reason", { skip: "service unavailable" }, () => {});',
+    'it("handles http://example.com", { timeout: 100, only: true }, () => {});',
+  ].join('\n') + '\n');
+  const flagged = verify({ base: 'HEAD', strict: true });
+  assert.equal(flagged.ok, false);
+  assert.deepEqual(flagged.testWarnings, [
+    { file: 'tests/strings.test.mjs', rule: 'focus-marker', snippet: 'it("handles http://example.com", { timeout: 100, only: true }, () => {});' },
+    { file: 'tests/strings.test.mjs', rule: 'skip-marker', snippet: 'test("with reason", { skip: "service unavailable" }, () => {});' },
+    { file: 'tests/strings.test.mjs', rule: 'skip-marker', snippet: 'test("with timeout", { timeout: 100, skip: true }, () => {});' },
+    { file: 'tests/strings.test.mjs', rule: 'skip-marker', snippet: 'test.skip("it\'s broken", () => {});' },
+  ]);
+});

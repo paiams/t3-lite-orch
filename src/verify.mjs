@@ -48,23 +48,31 @@ function owner(pattern) {
 }
 
 const warningRules = [
-  ['focus-marker', [ /\b(?:test|it|describe|suite|context)\.only\s*\(/, /\b(?:fit|fdescribe)\s*\(/, /\{\s*only\s*:\s*true\b/ ]],
+  ['focus-marker', [ /\b(?:test|it|describe|suite|context)\.only\s*\(/, /\b(?:fit|fdescribe)\s*\(/, /\{[^}]*\bonly\s*:\s*true\b/ ]],
   ['skip-marker', [
     /\b(?:test|it|describe|suite|context)\.(?:skip|todo)\s*\(/, /\b(?:xit|xdescribe|xtest)\s*\(/,
-    /\{\s*skip\s*:\s*true\b/, /\bt\.skip\s*\(/,
+    /\{[^}]*\bskip\s*:\s*(?:true\b|"x")/, /\bt\.skip\s*\(/,
     /@pytest\.mark\.(?:skip|skipif|xfail)\b/, /\bpytest\.(?:skip|xfail)\s*\(/,
     /@unittest\.skip(?:If|Unless)?\b/, /\bself\.skipTest\s*\(/,
     /\b[tb]\.Skip(?:f|Now)?\s*\(/, /#\[\s*ignore(?:\s*=|\s*\])/, /@(?:Disabled|Ignore)\b/,
   ]],
 ];
 
+function stripStringsAndInlineComments(line) {
+  return line
+    .replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`/g, m => (m.length > 2 ? '"x"' : '""'))
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\/\/.*$/, '');
+}
+
 function scanWarnings(file, lines) {
   const matches = warningRules.map(() => new Set());
   for (const line of lines) {
     const trimmed = line.trim();
     if (/^(?:\/\/|\/\*|\*|#(?!\[))/.test(trimmed)) continue;
+    const code = stripStringsAndInlineComments(trimmed);
     warningRules.forEach(([, patterns], i) => {
-      if (patterns.some(pattern => pattern.test(trimmed))) matches[i].add(trimmed.slice(0, 120));
+      if (patterns.some(pattern => pattern.test(code))) matches[i].add(trimmed.slice(0, 120));
     });
   }
   return warningRules.flatMap(([rule], i) => [...matches[i]].sort().map(snippet => ({ file, rule, snippet })));
@@ -116,7 +124,7 @@ export function verifyGate1({ repo = process.cwd(), base = null, owned, strict =
       git('diff', '-U0', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', ...args, '--', file)
         .split(/\r?\n/).filter(line => line.startsWith('+') && !line.startsWith('+++ ')).map(line => line.slice(1)));
     const absolute = path.join(repoRoot, file);
-    if (untracked.has(file) && fs.lstatSync(absolute).isFile()) {
+    if (untracked.has(file) && fs.lstatSync(absolute, { throwIfNoEntry: false })?.isFile()) {
       return scanWarnings(file, lines.concat(fs.readFileSync(absolute, 'utf8').split(/\r?\n/)));
     }
     return scanWarnings(file, lines);

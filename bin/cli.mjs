@@ -15,7 +15,7 @@ const usage = [
   '  --prefer LIST               Comma-separated preferred models/providers (e.g. codex/*)',
   '  --tight-quota LIST          Comma-separated tight-quota models/providers',
   '  --avoid LIST                Comma-separated models/providers to exclude',
-  '  --repo PATH                 Repository root or project name (with verify or config)',
+  '  --repo PATH                 Git repository path (verify, config) or project name (config)',
   '  --base REF                  Base Git revision to compare against (with verify)',
   '  --owned LIST                Comma-separated owned paths/globs (with verify)',
   '  --json                      Print structured JSON output (with verify)',

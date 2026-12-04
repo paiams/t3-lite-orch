@@ -73,7 +73,7 @@ node bin/cli.mjs doctor             # check the installation
 
 T3 Code can edit `~/.t3-lite-orch/cache/policy.md` in chat. Try “Disable orchestration on Codex only” or “Pause orchestration (`Hosts: none`)”. After a host change, the agent runs `sync` to apply it. Ask for an orchestrator status or model scorecard to see the active policy, model tiers, and recent outcomes.
 
-The preset controls when to delegate, reasoning effort limits, and when to request independent review. Use `Prefer`, `Tight-Quota`, and `Avoid` to tune model selection. For project settings, add an entry such as `- my-repo: preset=quality-first, prefer=codex/*|antigravity/gemini-*` under `## Project Overrides` in `policy.md`. A linked Git worktree inherits the main checkout’s policy unless it has a path or name override of its own.
+The preset controls when to delegate, reasoning effort limits, and when to request independent review. Use `Prefer`, `Tight-Quota`, and `Avoid` to tune model selection. For project settings, use `config --repo <path-or-name>` (or add an entry such as `- my-repo: preset=quality-first, prefer=codex/*|antigravity/gemini-*` under `## Project Overrides` in `policy.md`). A linked Git worktree inherits the main checkout’s policy unless it has a path or name override of its own.
 
 ```sh
 node bin/cli.mjs config
@@ -82,6 +82,8 @@ node bin/cli.mjs config --hosts antigravity
 node bin/cli.mjs config --hosts none
 node bin/cli.mjs config --show
 node bin/cli.mjs config --show --repo .
+node bin/cli.mjs config --repo . --preset quality-first --prefer "codex/*"
+node bin/cli.mjs config --repo . --unset
 ```
 
 ### Delegation and verification
@@ -95,17 +97,18 @@ node bin/cli.mjs config --show --repo .
 ```sh
 node bin/cli.mjs install [options]     # install shared store, policy & harness entrypoints
 node bin/cli.mjs config [options]      # update policy/hosts via arrow-key UI or flags
-node bin/cli.mjs doctor                # verify store, policy, host markers, skills & T3 discovery
+node bin/cli.mjs doctor                # verify store, policy, drift, host markers, skills & T3 discovery
 node "$HOME/.t3-lite-orch/cli/bin/cli.mjs" sync  # apply Hosts from policy.md (POSIX & PowerShell)
-node "$HOME/.t3-lite-orch/cli/bin/cli.mjs" verify --repo <root> --base <base> --owned <csv> [--json]
+node "$HOME/.t3-lite-orch/cli/bin/cli.mjs" verify --repo <root> --base <base> --owned <csv> [--strict] [--json]
 node bin/cli.mjs uninstall [--force]   # remove host markers & skills (--force removes ~/.t3-lite-orch cache too)
 ```
 
 | Option | Behavior |
 |---|---|
-| `--repo <root>` | Repository to verify (or resolve effective policy with `config --show`) |
+| `--repo <root>` | Git repository path (with `verify` or `config`) or project name (with `config`) |
 | `--base <ref>` | Git revision to compare against |
 | `--owned <csv>` | Comma-separated owned paths |
+| `--strict` | Fail `verify` on detected test skip/focus markers |
 | `--json` | Print verification results as JSON |
 | `--preset <name>` | `balanced` \| `token-saver` \| `quality-first` |
 | `--hosts <csv>` | Comma-separated host harnesses (`antigravity,claude,codex`) or `none` |
@@ -115,6 +118,7 @@ node bin/cli.mjs uninstall [--force]   # remove host markers & skills (--force r
 | `--interactive` | Force interactive arrow-key wizard |
 | `--yes`, `-y` | Skip interactive prompts and use defaults/flags |
 | `--show` | Print current `policy.md` (with `config`) |
+| `--unset` | Remove a matching project override (with `config --repo`) |
 | `--target-home <path>` | Custom home root (for isolated testing) |
 | `--dry-run` | Preview planned changes without writing or deleting files |
 | `--force` | Overwrite caches on install / delete caches on uninstall |
@@ -123,7 +127,7 @@ node bin/cli.mjs uninstall [--force]   # remove host markers & skills (--force r
 
 ### Installed files
 
-- `~/.t3-lite-orch/cli/` — self-contained agent backend (`sync`, `config --show --repo`, `verify`). Gate 1 `verify` deterministically checks owned-file scope across commits, the index, and local changes, fails on deleted test files, and lists changed test files so the main agent reviews their `git diff` directly.
+- `~/.t3-lite-orch/cli/` — self-contained agent backend (`sync`, `config`, `verify`, `doctor`). Gate 1 `verify` deterministically checks owned-file scope across commits, the index, and local changes, fails on deleted test files, flags added skip/focus markers (failing when `--strict` is passed), and lists changed test files so the main agent reviews their `git diff` directly. `doctor` reports drift across the installed CLI runtime, shared skill, host markers/copies, broken symlinks, and stale unselected hosts.
 - `~/.t3-lite-orch/skills/t3-autonomous-orchestrator/` — single source of truth (`SKILL.md`, `references/routing-guide.md`, `references/brief-templates.md`)
 - `~/.t3-lite-orch/cache/` — `policy.md`, `models.md` (30-day TTL), `outcomes.md` (≤ 40 rows)
 - Selected host entrypoints (non-destructive marker block + per-skill link/copy, never overwriting unrelated local skills):
