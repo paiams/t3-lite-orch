@@ -57,29 +57,26 @@ export function verifyGate1({ repo = process.cwd(), base = null, owned } = {}) {
   let head;
   try { head = resolve('HEAD'); } catch { /* A new repository has no HEAD yet. */ }
   const revision = base !== null ? resolve(base) : head ?? git('hash-object', '-t', 'tree', '--stdin').trim();
-  const changes = new Map();
-  const record = file => {
-    if (!changes.has(file)) changes.set(file, { inBaseline: false, deleted: false });
-    return changes.get(file);
-  };
+  const changed = new Set();
+  const deleted = new Set();
 
   function collect(...args) {
-    const fields = git('diff', '--raw', '-z', '--no-ext-diff', '--no-textconv', '--no-renames', ...args, '--').split('\0');
+    const fields = git('diff', '--name-status', '-z', '--no-ext-diff', '--no-textconv', '--no-renames', ...args, '--').split('\0');
     for (let i = 0; i + 1 < fields.length; i += 2) {
-      const [oldMode, , , , status] = fields[i].slice(1).split(' ');
-      const change = record(fields[i + 1]);
-      if (oldMode !== '000000') change.inBaseline = true;
-      if (status === 'D') change.deleted = true;
+      const status = fields[i];
+      const file = fields[i + 1];
+      changed.add(file);
+      if (status === 'D') deleted.add(file);
     }
   }
   if (head && head !== revision) collect(revision, head);
   collect('--cached', revision);
   collect(revision);
   for (const file of git('ls-files', '--others', '--exclude-standard', '-z').split('\0').filter(Boolean)) {
-    record(file);
+    changed.add(file);
   }
 
-  const changedFiles = [...changes.keys()].sort();
+  const changedFiles = [...changed].sort();
   const hasOwnedFilter = owned !== undefined && owned !== null;
   const owners = hasOwnedFilter
     ? (Array.isArray(owned) ? owned : String(owned).split(','))
@@ -87,10 +84,7 @@ export function verifyGate1({ repo = process.cwd(), base = null, owned } = {}) {
     : [];
   const outOfScope = hasOwnedFilter ? changedFiles.filter(file => !owners.some(matches => matches(file))) : [];
   const changedTestFiles = changedFiles.filter(isTestFile);
-  const deletedTestFiles = changedTestFiles.filter(file => {
-    const change = changes.get(file);
-    return change.inBaseline && change.deleted;
-  });
+  const deletedTestFiles = changedTestFiles.filter(file => deleted.has(file));
 
   const ok = !outOfScope.length && !deletedTestFiles.length;
   const summary = `${ok ? 'PASS' : 'FAIL'}: ${changedFiles.length} changed, ${outOfScope.length} out of scope, ${deletedTestFiles.length} deleted test files, ${changedTestFiles.length} changed test files`;

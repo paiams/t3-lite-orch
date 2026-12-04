@@ -573,11 +573,18 @@ test('install deploys self-contained backend CLI (~/.t3-lite-orch/cli) that runs
   const selfInstall = runInstalledCli(['install']);
   assert.equal(selfInstall.status, 0, selfInstall.stderr);
 
-  // Reinstalling from source prunes stale files inside ~/.t3-lite-orch/cli/
+  // Reinstalling from source prunes stale files inside ~/.t3-lite-orch/cli/ (including legacy top-level package.json)
   const staleFile = path.join(home, storeDir, 'cli/src/stale-removed.mjs');
+  const legacyPkg = path.join(home, storeDir, 'cli/package.json');
   fixture(staleFile, '// stale\n');
+  fixture(legacyPkg, '{"name":"t3-lite-orch"}\n');
+  const dryUpgrade = runCli(home, ['install', '--dry-run']);
+  assert.equal(dryUpgrade.status, 0, dryUpgrade.stderr);
+  assert.match(dryUpgrade.stdout, /Would remove .*package\.json/);
+  assert.equal(fs.existsSync(legacyPkg), true);
   assert.equal(runCli(home, ['install']).status, 0);
   assert.equal(fs.existsSync(staleFile), false);
+  assert.equal(fs.existsSync(legacyPkg), false);
 
   // config --show --repo resolves matching Project Overrides
   const policyPath = path.join(home, storeDir, 'cache/policy.md');
@@ -764,4 +771,54 @@ test('uninstall preflights all hosts before removing any host rules, skills, or 
   assert.equal(fs.existsSync(geminiSkill), true);
   assert.equal(fs.existsSync(path.join(home, storeDir, 'cli/bin/cli.mjs')), true);
   assert.equal(fs.existsSync(path.join(home, storeDir, 'skills', orchestrator.skillName, 'SKILL.md')), true);
+});
+
+test('config leaves hosts untouched when policy save fails and restores policy if host update fails', async t => {
+  const home = temporaryHome(t);
+  t.mock.method(console, 'log', () => {});
+  await runInstall({ targetHome: home, hosts: 'antigravity' });
+
+  const policyPath = path.join(home, storeDir, 'cache/policy.md');
+  const geminiMd = path.join(home, '.gemini/GEMINI.md');
+  const codexMd = path.join(home, '.codex/AGENTS.md');
+  const geminiSkill = path.join(home, '.gemini/config/skills', orchestrator.skillName, 'SKILL.md');
+  const beforePolicy = read(policyPath);
+  const beforeGemini = read(geminiMd);
+
+  // Failure while saving policy.md must not touch any host markers or skills
+  const realRename = fs.renameSync;
+  let failTarget = path.resolve(policyPath);
+  const renameMock = t.mock.method(fs, 'renameSync', (from, to) => {
+    if (path.resolve(to) === failTarget) {
+      const err = Error('EPERM: simulated read-only target');
+      err.code = 'EPERM';
+      throw err;
+    }
+    return realRename(from, to);
+  });
+
+  await assert.rejects(() => runConfig({ targetHome: home, hosts: 'codex' }), /simulated read-only target/);
+  assert.equal(read(policyPath), beforePolicy);
+  assert.equal(read(geminiMd), beforeGemini);
+  assert.equal(fs.existsSync(geminiSkill), true);
+  assert.equal(fs.existsSync(codexMd), false);
+
+  // Failure while writing a host rule file must restore the previous policy.md
+  failTarget = path.resolve(codexMd);
+  await assert.rejects(() => runConfig({ targetHome: home, hosts: 'antigravity,codex' }), /simulated read-only target/);
+  renameMock.mock.restore();
+  assert.equal(read(policyPath), beforePolicy);
+});
+
+test('install --force preflights cache target file types before mutating the shared store', t => {
+  const home = temporaryHome(t);
+  const badModelsPath = path.join(home, storeDir, 'cache/models.md');
+  fs.mkdirSync(badModelsPath, { recursive: true });
+
+  const failed = runCli(home, ['install', '--force', '--hosts', 'antigravity']);
+  assert.notEqual(failed.status, 0);
+  assert.match(failed.stderr, /Unexpected file type.*models\.md/);
+  assert.equal(fs.existsSync(path.join(home, storeDir, 'cli')), false);
+  assert.equal(fs.existsSync(path.join(home, storeDir, 'skills')), false);
+  assert.equal(fs.existsSync(path.join(home, '.gemini/GEMINI.md')), false);
 });
