@@ -10,8 +10,11 @@ import {
   normalizeList,
   normalizePolicy,
   parsePolicyMd,
+  projectKey,
+  removeProjectOverride,
   renderPolicyMd,
   resolvePolicyForProject,
+  setProjectOverride,
 } from './policy.mjs';
 import { selectMany, selectOne } from './prompt-ui.mjs';
 import {
@@ -42,7 +45,12 @@ function wrapFileError(file, error) {
 }
 
 function canonicalPath(file) {
-  if (path.isAbsolute(file) && fs.existsSync(file)) return fs.realpathSync.native(file);
+  if (!path.isAbsolute(file)) return;
+  try {
+    return fs.realpathSync.native(file);
+  } catch {
+    return;
+  }
 }
 
 function resolveRepoRoot(project) {
@@ -51,6 +59,21 @@ function resolveRepoRoot(project) {
   if (result.status !== 0) return project;
   const toplevel = result.stdout.trim();
   return toplevel ? path.resolve(toplevel) : project;
+}
+
+function resolveProjectOverrideTarget(repoInput) {
+  const trimmed = typeof repoInput === 'string' ? repoInput.trim() : '';
+  if (!trimmed) throw Error('Expected a repository path');
+  const isPathTarget = trimmed === '.'
+    || trimmed === '..'
+    || trimmed.includes('/')
+    || trimmed.includes('\\')
+    || path.isAbsolute(trimmed)
+    || fs.existsSync(path.resolve(trimmed));
+  if (isPathTarget) {
+    return projectKey(resolveRepoRoot(path.resolve(trimmed)));
+  }
+  return projectKey(trimmed);
 }
 
 function mainWorktreePath(project) {
@@ -254,6 +277,79 @@ async function run(mode, options = {}) {
       } else if (entry.isDirectory()) {
         pruneStale(path.join(source, entry.name), target);
       }
+    }
+  }
+
+  function safeLstat(targetPath) {
+    try {
+      return fs.lstatSync(targetPath, { throwIfNoEntry: false }) || null;
+    } catch (error) {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
+      throw error;
+    }
+  }
+
+  function readLinkTarget(linkPath) {
+    try {
+      return fs.readlinkSync(linkPath).replace(/^\\\\\?\\/, '');
+    } catch {
+      return '';
+    }
+  }
+
+  function compareTree(sourceDir, destDir, relPrefix = '') {
+    try {
+      const destStat = safeLstat(destDir);
+      if (!destStat) {
+        return { status: 'missing', reasons: [`missing ${relPrefix || path.basename(destDir)}`] };
+      }
+      if (destStat.isSymbolicLink()) {
+        return { status: 'drifted', reasons: [`unexpected symlink ${relPrefix || destDir}`] };
+      }
+      if (!destStat.isDirectory()) {
+        return { status: 'drifted', reasons: [`unexpected file type ${relPrefix || destDir}`] };
+      }
+      const reasons = [];
+      function walk(src, dst, prefix) {
+        const srcEntries = fs.readdirSync(src, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+        const srcNames = new Set(srcEntries.map(entry => entry.name));
+        for (const entry of srcEntries) {
+          const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+          const from = path.join(src, entry.name);
+          const to = path.join(dst, entry.name);
+          const toStat = safeLstat(to);
+          if (!toStat) {
+            reasons.push(`missing ${rel}`);
+            continue;
+          }
+          if (toStat.isSymbolicLink()) {
+            reasons.push(`unexpected symlink ${rel}`);
+            continue;
+          }
+          if (entry.isDirectory()) {
+            if (!toStat.isDirectory()) reasons.push(`unexpected file type ${rel}`);
+            else walk(from, to, rel);
+          } else if (entry.isFile()) {
+            if (!toStat.isFile()) reasons.push(`unexpected file type ${rel}`);
+            else if (fs.readFileSync(from, 'utf8') !== fs.readFileSync(to, 'utf8')) {
+              reasons.push(`modified ${rel}`);
+            }
+          }
+        }
+        const dstEntries = fs.readdirSync(dst, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+        for (const entry of dstEntries) {
+          if (!srcNames.has(entry.name)) {
+            const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+            reasons.push(`extra ${rel}`);
+          }
+        }
+      }
+      walk(sourceDir, destDir, relPrefix);
+      return reasons.length === 0
+        ? { status: 'up-to-date', reasons: [] }
+        : { status: 'drifted', reasons };
+    } catch (error) {
+      return { status: 'error', reasons: [error.message] };
     }
   }
 
@@ -585,58 +681,241 @@ async function run(mode, options = {}) {
   const isTTY = Boolean(stdin?.isTTY && stdout?.isTTY);
 
   if (mode === 'doctor') {
-    console.log('Node', process.version, Number(process.versions.node.split('.')[0]) >= 20 ? 'OK' : 'unsupported');
+    const nodeOk = Number(process.versions.node.split('.')[0]) >= 20;
+    console.log('Node', process.version, nodeOk ? 'OK' : 'unsupported');
+    let issues = nodeOk ? 0 : 1;
     let activeHosts = DEFAULT_POLICY.hosts;
+    let policyClean = false;
     const rawPolicy = read(policyFile);
     if (rawPolicy) {
       try {
         const parsed = parsePolicyMd(rawPolicy);
         activeHosts = parsed.hosts;
+        policyClean = true;
         console.log('policy.md', `present (preset: ${parsed.preset}, hosts: ${parsed.hosts.join(', ') || 'none'})`);
       } catch (error) {
         console.log('policy.md ERROR:', wrapFileError(policyFile, error).message);
+        issues++;
       }
     } else {
       console.log('policy.md missing');
+      issues++;
     }
 
+    const cacheFiles = [
+      path.join(storeCache, 'models.md'),
+      path.join(storeCache, 'outcomes.md'),
+    ];
     const coreFiles = [
       path.join(storeCli, 'bin/cli.mjs'),
       path.join(storeSkill, 'SKILL.md'),
       path.join(storeSkill, 'references/routing-guide.md'),
       path.join(storeSkill, 'references/brief-templates.md'),
-      path.join(storeCache, 'models.md'),
-      path.join(storeCache, 'outcomes.md'),
+      ...cacheFiles,
     ];
     for (const f of coreFiles) console.log(f, fs.existsSync(f) ? 'present' : 'missing');
+    for (const f of cacheFiles) {
+      if (!fs.existsSync(f)) issues++;
+    }
+
+    if (isSelfCliRuntime()) {
+      console.log('CLI runtime: self');
+    } else {
+      const cliStat = safeLstat(storeCli);
+      if (!cliStat) {
+        console.log('CLI runtime: missing');
+        issues++;
+      } else if (cliStat.isSymbolicLink() || !cliStat.isDirectory()) {
+        const kind = cliStat.isSymbolicLink() ? 'unexpected symlink' : 'unexpected file type';
+        console.log(`CLI runtime: drifted (${kind} at ${storeCli})`);
+        issues++;
+      } else {
+        const cliReasons = [];
+        for (const dir of ['bin', 'src', 'templates']) {
+          const cmp = compareTree(path.join(root, dir), path.join(storeCli, dir), dir);
+          if (cmp.status !== 'up-to-date') cliReasons.push(...cmp.reasons);
+        }
+        const srcManifest = path.join(root, 'manifest.json');
+        const destManifest = path.join(storeCli, 'manifest.json');
+        const manifestStat = safeLstat(destManifest);
+        if (!manifestStat) cliReasons.push('missing manifest.json');
+        else if (manifestStat.isSymbolicLink()) cliReasons.push('unexpected symlink manifest.json');
+        else if (!manifestStat.isFile()) cliReasons.push('unexpected file type manifest.json');
+        else if (read(srcManifest) !== read(destManifest)) cliReasons.push('modified manifest.json');
+
+        for (const entry of fs.readdirSync(storeCli, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+          if (!cliTopLevelEntries.has(entry.name)) cliReasons.push(`extra ${entry.name}`);
+        }
+        if (cliReasons.length === 0) {
+          console.log('CLI runtime: up to date');
+        } else {
+          console.log(`CLI runtime: drifted (${cliReasons.join(', ')})`);
+          issues++;
+        }
+      }
+    }
+
+    const storeSkillCmp = compareTree(skillTemplateDir, storeSkill);
+    if (storeSkillCmp.status === 'up-to-date') {
+      console.log('Store skill: up to date');
+    } else if (storeSkillCmp.status === 'missing') {
+      console.log('Store skill: missing');
+      issues++;
+    } else {
+      console.log(`Store skill: drifted (${storeSkillCmp.reasons.join(', ')})`);
+      issues++;
+    }
+
+    function inspectSkillEntry(skillParent, { allowedParentTargets = [] } = {}) {
+      const skillDir = path.join(skillParent, orch.skillName);
+      const skillMd = path.join(skillDir, 'SKILL.md');
+      const parentStat = safeLstat(skillParent);
+      if (!parentStat) return { label: 'missing', ok: false };
+      if (parentStat.isSymbolicLink()) {
+        const target = readLinkTarget(skillParent);
+        if (!fs.existsSync(skillParent)) {
+          return { label: `missing (broken symlink: ${skillParent}${target ? ' -> ' + target : ''})`, ok: false };
+        }
+        if (!allowedParentTargets.some(allowed => isLinkedTo(skillParent, allowed))) {
+          return { label: `present (unexpected symlink: ${skillParent}${target ? ' -> ' + target : ''})`, ok: false };
+        }
+        if (isLinkedTo(skillParent, storeSkills)) {
+          return fs.existsSync(skillMd) && safeLstat(skillMd)?.isFile()
+            ? { label: 'present (linked)', ok: true }
+            : { label: 'missing', ok: false };
+        }
+      } else if (!parentStat.isDirectory()) {
+        return { label: `missing (unexpected file at ${skillParent})`, ok: false };
+      }
+
+      const dirStat = safeLstat(skillDir);
+      if (!dirStat) return { label: 'missing', ok: false };
+      if (dirStat.isSymbolicLink()) {
+        const target = readLinkTarget(skillDir);
+        if (!fs.existsSync(skillDir)) {
+          return { label: `missing (broken symlink: ${skillDir}${target ? ' -> ' + target : ''})`, ok: false };
+        }
+        if (!isLinkedTo(skillDir, storeSkill)) {
+          return { label: `present (unexpected symlink: ${skillDir}${target ? ' -> ' + target : ''})`, ok: false };
+        }
+        return fs.existsSync(skillMd) && safeLstat(skillMd)?.isFile()
+          ? { label: 'present (linked)', ok: true }
+          : { label: 'missing', ok: false };
+      }
+      if (!dirStat.isDirectory()) {
+        return { label: `missing (unexpected file at ${skillDir})`, ok: false };
+      }
+      const cmp = compareTree(skillTemplateDir, skillDir);
+      if (cmp.status === 'up-to-date') {
+        return { label: 'present (synced copy)', ok: true };
+      }
+      const mdStat = safeLstat(skillMd);
+      if (!mdStat) {
+        return { label: `missing (drifted copy: ${cmp.reasons.join(', ')})`, ok: false };
+      }
+      if (!mdStat.isFile()) {
+        return { label: `missing (unexpected file at ${skillMd})`, ok: false };
+      }
+      return { label: `present (drifted copy: ${cmp.reasons.join(', ')})`, ok: false };
+    }
 
     for (const hostId of activeHosts) {
       const host = HOST_BY_ID[hostId];
       const rulePath = path.join(home, host.ruleRelPath);
+      const rawRule = read(rulePath);
       try {
-        const stripped = removeMarkerBlock(read(rulePath), ...markers);
-        console.log(`${hostId} marker (${rulePath})`, stripped.removed ? 'present' : 'missing');
+        const stripped = removeMarkerBlock(rawRule, ...markers);
+        if (!stripped.removed) {
+          console.log(`${hostId} marker (${rulePath}) missing`);
+          issues++;
+        } else {
+          const check = upsertMarkerBlock(rawRule, ruleBlock, ...markers);
+          if (check.action === 'unchanged') {
+            console.log(`${hostId} marker (${rulePath}) present (up to date)`);
+          } else {
+            console.log(`${hostId} marker (${rulePath}) present (drifted — run "t3-lite-orch install" to update)`);
+            issues++;
+          }
+        }
       } catch (error) {
         console.log(`${hostId} marker ERROR:`, wrapFileError(rulePath, error).message);
+        issues++;
       }
-      const hostSkill = path.join(home, host.skillParentRelPath, orch.skillName, 'SKILL.md');
-      console.log(hostSkill, fs.existsSync(hostSkill) ? 'present' : 'missing');
+      const skillParent = path.join(home, host.skillParentRelPath);
+      const hostSkill = path.join(skillParent, orch.skillName, 'SKILL.md');
+      const skillStatus = inspectSkillEntry(skillParent);
+      console.log(hostSkill, skillStatus.label);
+      if (!skillStatus.ok) issues++;
     }
 
     if (activeHosts.includes('antigravity') && !skipT3Sync) {
+      const geminiSkills = path.join(home, HOST_BY_ID.antigravity.skillParentRelPath);
       const t3Configs = listT3Configs();
       if (t3Configs.length === 0) {
         console.log('T3 Antigravity sync: no local provider path detected');
       }
       for (const c of t3Configs) {
-        const f = path.join(c, 'skills', orch.skillName, 'SKILL.md');
-        console.log(f, fs.existsSync(f) ? 'present' : 'missing');
+        const destSkills = path.join(c, 'skills');
+        const f = path.join(destSkills, orch.skillName, 'SKILL.md');
+        const skillStatus = inspectSkillEntry(destSkills, { allowedParentTargets: [geminiSkills, storeSkills] });
+        console.log(f, skillStatus.label);
+        if (!skillStatus.ok) issues++;
+      }
+    }
+
+    if (policyClean) {
+      const inactiveHosts = SUPPORTED_HOSTS.map(h => h.id).filter(id => !activeHosts.includes(id));
+      for (const hostId of inactiveHosts) {
+        const host = HOST_BY_ID[hostId];
+        const rulePath = path.join(home, host.ruleRelPath);
+        if (fs.existsSync(rulePath)) {
+          try {
+            const stripped = removeMarkerBlock(read(rulePath), ...markers);
+            if (stripped.removed) {
+              console.log(`Stale ${hostId} marker (${rulePath}) — run "t3-lite-orch sync" to clean up`);
+              issues++;
+            }
+          } catch (error) {
+            console.log(`Stale ${hostId} marker (${rulePath}: ${error.message}) — run "t3-lite-orch sync" to clean up`);
+            issues++;
+          }
+        }
+        const skillParent = path.join(home, host.skillParentRelPath);
+        if (safeLstat(skillParent)?.isDirectory()) {
+          const skillDir = path.join(skillParent, orch.skillName);
+          const skillStat = safeLstat(skillDir);
+          if (skillStat) {
+            const broken = skillStat.isSymbolicLink() && !fs.existsSync(skillDir);
+            console.log(`Stale ${hostId} skill (${skillDir}${broken ? ', broken symlink' : ''}) — run "t3-lite-orch sync" to clean up`);
+            issues++;
+          }
+        }
+        if (hostId === 'antigravity' && !skipT3Sync) {
+          for (const c of listT3Configs()) {
+            const destSkills = path.join(c, 'skills');
+            const destStat = safeLstat(destSkills);
+            if (destStat?.isSymbolicLink() && isLinkedTo(destSkills, storeSkills)) {
+              const broken = !fs.existsSync(destSkills);
+              console.log(`Stale antigravity skill (${destSkills}${broken ? ', broken symlink' : ''}) — run "t3-lite-orch sync" to clean up`);
+              issues++;
+            } else if (destStat?.isDirectory()) {
+              const t3SkillDir = path.join(destSkills, orch.skillName);
+              const t3SkillStat = safeLstat(t3SkillDir);
+              if (t3SkillStat) {
+                const broken = t3SkillStat.isSymbolicLink() && !fs.existsSync(t3SkillDir);
+                console.log(`Stale antigravity skill (${t3SkillDir}${broken ? ', broken symlink' : ''}) — run "t3-lite-orch sync" to clean up`);
+                issues++;
+              }
+            }
+          }
+        }
       }
     }
 
     const providers = discoverT3Providers(home);
     const modelCount = providers.reduce((sum, p) => sum + p.models.length, 0);
     console.log('T3 cache discovery:', `${providers.length} active provider(s), ${modelCount} model(s)`);
+    console.log(issues === 0 ? 'Drift check: OK' : `Drift check: ${issues} issue(s) detected`);
     return;
   }
 
@@ -661,6 +940,41 @@ async function run(mode, options = {}) {
     }
 
     const base = existing || normalizePolicy({ ...DEFAULT_POLICY, hosts: getDefaultHosts(home, discoverT3Providers(home)) });
+    if (options.repo !== undefined) {
+      const patch = {};
+      if (options.preset !== undefined) patch.preset = options.preset;
+      if (options.prefer !== undefined) patch.prefer = options.prefer;
+      const tightQuota = options.tightQuota !== undefined ? options.tightQuota : options['tight-quota'];
+      if (tightQuota !== undefined) patch.tightQuota = tightQuota;
+      if (options.avoid !== undefined) patch.avoid = options.avoid;
+
+      if (options.unset) {
+        if (Object.keys(patch).length > 0) {
+          throw Error('Cannot combine --unset with project override fields');
+        }
+        if (!existing) {
+          console.log('No policy.md found at ' + policyFile + '. Run "t3-lite-orch install" first.');
+          return;
+        }
+        const targetKey = resolveProjectOverrideTarget(options.repo);
+        const { policy: nextPolicy, removed, matchedKey } = removeProjectOverride(existing, targetKey, { canonicalPath });
+        if (!removed) {
+          console.log('No project override found for ' + targetKey);
+          return;
+        }
+        assertWritableFile(policyFile);
+        write(policyFile, renderPolicyMd(nextPolicy));
+        console.log((dryRun ? 'Would remove project override ' : 'Removed project override ') + matchedKey + ' from ' + policyFile);
+        return;
+      }
+
+      const targetKey = resolveProjectOverrideTarget(options.repo);
+      const nextPolicy = setProjectOverride(base, targetKey, patch, { canonicalPath });
+      assertWritableFile(policyFile);
+      write(policyFile, renderPolicyMd(nextPolicy));
+      console.log((dryRun ? 'Would update project override for ' : 'Updated project override for ') + targetKey + ' in ' + policyFile);
+      return;
+    }
     let nextPolicy;
     const explicit = hasExplicitPolicyFlags(options);
     const shouldPrompt = interactive || (!explicit && !yes && !dryRun && isTTY);
