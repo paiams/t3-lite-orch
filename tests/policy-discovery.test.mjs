@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { DEFAULT_POLICY, PRESETS, VALID_HOSTS, normalizeList, normalizePolicy, parsePolicyMd, renderPolicyMd } from '../src/policy.mjs'
+import { DEFAULT_POLICY, PRESETS, VALID_HOSTS, normalizeList, normalizePolicy, parsePolicyMd, renderPolicyMd, resolvePolicyForProject } from '../src/policy.mjs'
 import { SUPPORTED_HOSTS, buildModelChoiceItems, discoverHosts, discoverT3Providers, getDefaultHosts } from '../src/t3-discovery.mjs'
 
 function tempHome(t) {
@@ -15,6 +15,71 @@ function tempHome(t) {
 function provider(instanceId, fields = {}) {
   return { instanceId, displayName: instanceId, driver: instanceId, enabled: true, status: 'ready', ...fields }
 }
+
+test('round trips sorted project overrides including POSIX paths with colons and preserves legacy policies', () => {
+  for (const sep of [',', ', ']) {
+    assert.throws(() => parsePolicyMd('## Project Overrides\n- repo: prefer=a' + sep + '=x'), /override/i)
+  }
+  for (const bad of [
+    '- repo: prefer=codex/*, quality-first',
+    '- repo: quality-first',
+    '- repo: prefer=codex/*, ',
+    '- repo: prefer=a, b',
+  ]) {
+    assert.throws(() => parsePolicyMd('## Project Overrides\n' + bad), /override/i)
+  }
+  assert.throws(() => parsePolicyMd('## Project Overrides\n-   : preset=balanced'), /empty project/i);
+  const legacy = renderPolicyMd(DEFAULT_POLICY)
+  assert.equal(renderPolicyMd({ projects: {} }), legacy)
+  assert.deepEqual(parsePolicyMd(legacy + '\n## Project Overrides\n'), DEFAULT_POLICY)
+  const policy = parsePolicyMd(legacy + '\n## Project Overrides\n\n' +
+    '- repo: prefer=a|b|c;d, preset=quality-first\n' +
+    '- C:\\work\\: tight-quota=x;y, avoid=none\n' +
+    '- /tmp/team:service/repo: preset=token-saver, prefer=codex/*\n')
+  assert.deepEqual(policy.projects, {
+    repo: { preset: 'quality-first', prefer: ['a', 'b', 'c', 'd'] },
+    'C:/work': { tightQuota: ['x', 'y'], avoid: [] },
+    '/tmp/team:service/repo': { preset: 'token-saver', prefer: ['codex/*'] },
+  })
+  const canonical = legacy + '\n## Project Overrides\n\n' +
+    '- /tmp/team:service/repo: preset=token-saver, prefer=codex/*\n' +
+    '- C:/work: tight-quota=x|y, avoid=none\n' +
+    '- repo: preset=quality-first, prefer=a|b|c|d\n'
+  assert.equal(renderPolicyMd(policy), canonical)
+  assert.equal(renderPolicyMd(parsePolicyMd(canonical)), canonical)
+  // Case-insensitive override keys and ### heading terminating Project Overrides section
+  const mixed = parsePolicyMd(legacy + '\n## Project Overrides\n\n' +
+    '- app: Preset=token-saver, Tight-Quota=claude/*, Prefer=codex/*, Avoid=none\n' +
+    '### Notes\n- not-a-project: preset=balanced\n')
+  assert.deepEqual(mixed.projects, {
+    app: { preset: 'token-saver', tightQuota: ['claude/*'], prefer: ['codex/*'], avoid: [] },
+  })
+  for (const fields of ['prefer=a, unknown=x', 'preset=constructor']) {
+    assert.throws(() => parsePolicyMd('## Project Overrides\n- repo: ' + fields), /project/i)
+  }
+})
+
+test('resolves exact paths and basenames without ancestor bleed or unintended POSIX case folding', () => {
+  const custom = { scopeGate: 'custom scope', effortPolicy: 'custom effort', reviewPolicy: 'custom review' }
+  const policy = { ...custom, projects: {
+    '/tmp/Work': { prefer: 'upper' },
+    'C:/Work/repo/': { preset: 'quality-first' },
+    repo: { preset: 'balanced', avoid: 'fallback' },
+  } }
+  // Windows path matches exact path case-insensitively and resets preset-level custom rules
+  assert.deepEqual(resolvePolicyForProject(policy, 'C:\\work\\repo'), { ...DEFAULT_POLICY, preset: 'quality-first' })
+  // Subdirectory or independent sibling checkout under an override path must NOT inherit ancestor path override
+  assert.deepEqual(resolvePolicyForProject(policy, '/tmp/Work/independent-repo', { caseInsensitive: false }), { ...DEFAULT_POLICY, ...custom })
+  // POSIX paths are case-sensitive when caseInsensitive is false
+  assert.deepEqual(resolvePolicyForProject(policy, '/tmp/Work', { caseInsensitive: false }), { ...DEFAULT_POLICY, ...custom, prefer: ['upper'] })
+  assert.deepEqual(resolvePolicyForProject(policy, '/tmp/work', { caseInsensitive: false }), { ...DEFAULT_POLICY, ...custom })
+  // Basename exact match with explicit preset resets custom global rules even when preset matches global name
+  assert.deepEqual(resolvePolicyForProject(policy, '/home/dev/repo', { caseInsensitive: false }), { ...DEFAULT_POLICY, avoid: ['fallback'] })
+  assert.deepEqual(resolvePolicyForProject(policy, '/home/dev/REPO', { caseInsensitive: false }), { ...DEFAULT_POLICY, ...custom })
+  assert.deepEqual(resolvePolicyForProject(policy, '/home/dev/REPO', { caseInsensitive: true }), { ...DEFAULT_POLICY, avoid: ['fallback'] })
+  assert.deepEqual(resolvePolicyForProject(policy, ''), normalizePolicy(policy))
+  assert.deepEqual(resolvePolicyForProject(DEFAULT_POLICY, '/'), DEFAULT_POLICY)
+})
 
 test('normalizes lists in input order and omits empty and none values', () => {
   assert.deepEqual(normalizeList(), [])

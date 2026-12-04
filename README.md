@@ -2,7 +2,7 @@
 
 # t3-lite-orch
 
-**Lightweight native multi-agent orchestration for T3 Code: shared brain across harnesses, interactive token policy setup, evaluation-driven routing, and evidence-based verification.**
+**Lightweight multi-agent orchestration for T3 Code.**
 
 ![Node 20+](https://img.shields.io/badge/node-20%2B-3fb950?labelColor=black&style=flat-square)
 ![Zero Dependencies](https://img.shields.io/badge/deps-zero-58a6ff?labelColor=black&style=flat-square)
@@ -12,87 +12,104 @@
 
 [English](README.md) | [한국어](README.ko.md)
 
-**t3-lite-orch** is a zero-daemon orchestration layer built on [T3 Code](https://github.com/pingdotgg/t3code)'s native `delegate_task`.<br>
-One shared store (`~/.t3-lite-orch/`) powers any main harness you switch to (Antigravity/Gemini, Claude Code, Codex) with zero reinstalls.<br>
-It never touches `~/.codex/config.toml`, MCP configs, or API keys — never arbitrarily blocks your configured models — and never reports work as done without fresh execution evidence.
+Keep working in [T3 Code](https://github.com/pingdotgg/t3code). **t3-lite-orch** uses T3 Code’s built-in delegation to route work to your configured models, run independent tasks in parallel, and verify the results.<br>
+Antigravity (Gemini), Claude Code, and Codex share the same policy and run history.
 
 </div>
 
 ## Install
 
-```powershell
-.\install.ps1          # Windows (macOS/Linux: ./install.sh)
-node bin/cli.mjs doctor
+```sh
+git clone https://github.com/paiams/t3-lite-orch.git
+cd t3-lite-orch
+node bin/cli.mjs install
 ```
 
-In an interactive terminal, the installer launches a **zero-dependency arrow-key picker** (`↑`/`↓`, `Space`, `Enter`) powered by your local T3 Code cache (`~/.t3/caches/*.json`, read-only, no secrets):
-1. **Host harnesses** to connect (`Antigravity / Gemini`, `Claude Code`, `Codex`)
-2. **Token & verification preset** (`balanced`, `token-saver`, `quality-first`)
-3. **Models/providers to conserve** (`Tight-Quota`, optional)
-4. **Preferred workhorse models/providers** (`Prefer`, optional)
+The installer uses Node.js 20+. Pick your harnesses, policy preset, and model preferences in the terminal.
 
-> Non-interactive / preview: `node bin/cli.mjs install --yes` · `node bin/cli.mjs install --dry-run`
-
-<br>
-
-## Change policy anytime (no reinstall)
-
-All routing preferences live in a single file: `~/.t3-lite-orch/cache/policy.md`.
-
-- **Right in T3 Code chat**: just say *"Switch policy to `token-saver`"*, *"Disable orchestration on Codex only"*, or *"Pause orchestration (`Hosts: none`)"* — the agent updates `policy.md` in place.
-- **Via CLI (arrow-key wizard or flags)**:
-  ```sh
-  node bin/cli.mjs config                                              # arrow-key re-configuration
-  node bin/cli.mjs config --preset token-saver --tight-quota "antigravity/claude-*"
-  node bin/cli.mjs config --hosts antigravity                          # enable Antigravity only (Codex off)
-  node bin/cli.mjs config --hosts none                                 # pause all harnesses (zero prompt tokens)
-  node bin/cli.mjs config --show                                       # inspect current policy
-  ```
+[Install options and reference ↓](#details)
 
 <br>
 
 ## What you get
 
-- **Future-proof shared brain across harnesses.**<br>
-  Skills, `policy.md`, `models.md`, and `outcomes.md` live in one harness-neutral store (`~/.t3-lite-orch/`).<br>
-  Connect Antigravity (`~/.gemini/GEMINI.md`), Claude Code (`~/.claude/CLAUDE.md`), and/or Codex (`~/.codex/AGENTS.md`, `config.toml` untouched) once — when a better main model arrives on another harness, just switch your main thread in T3 Code without reinstalling or losing history.
+- **One setup across harnesses.**<br>
+  Switch between Antigravity, Claude Code, and Codex in T3 Code. Your policy and model history stay in `~/.t3-lite-orch/`.
 
-- **Evaluation-driven dynamic routing — zero arbitrary exclusions.**<br>
-  Never hardcodes model IDs or blocks what you configured in T3 Code: every session queries `orchestrator_capabilities` live and treats all active models as eligible.<br>
-  Active models are evaluated into capability tiers (`T0` light / `T1` standard / `T2` flagship / `T3` main) in `models.md` (30-day TTL), and calibrated by real outcomes in `outcomes.md` (3-strike category demotion + instant failover on quota/outage). Unranked/custom/local models start conservatively at `T1` and calibrate from real runs.
+- **Routing based on model performance.**<br>
+  The orchestrator checks which models are available, uses past results to guide routing, and switches models on quota errors or provider outages.
 
-- **Token-aware presets (`balanced`, `token-saver`, `quality-first`).**<br>
-  Control Scope Gate size, worker effort caps, and Gate 2 review strictness without editing prompt files.<br>
-  Combine with `Prefer` / `Tight-Quota` / `Avoid` patterns picked straight from your T3 Code model list.
+- **Policy you can change in chat.**<br>
+  Say “Switch policy to `token-saver`” in T3 Code, or set a different preset for one project.
 
-- **Root-cause debugging, targeted Red-Green & Gates 1–3.**<br>
-  Bug fixes require minimal reproduction and call-path tracing; two consecutive failed patches stop and rethink assumptions.<br>
-  Worker reports are never trusted blindly: the orchestrator checks `git diff` file ownership, scans test diffs for weakened/skipped assertions, runs tests directly (`exit 0`), and dispatches a fresh-context `T2` reviewer (preferring a different model family when available).
+- **Parallel work with separate file ownership.**<br>
+  T3 Code can run independent edits in separate Git worktrees. The orchestrator checks each worker’s changes against its assigned files.
 
-- **Non-destructive & 100% offline.**<br>
-  Existing prose in `GEMINI.md` / `CLAUDE.md` / `AGENTS.md` is preserved with a one-time `.t3orch.bak` original backup.<br>
-  `~/.codex/config.toml` and MCP configs are never touched.
+- **Evidence before “done”.**<br>
+  The main agent inspects test changes, runs the relevant checks, and requests an independent review when the policy calls for one.
 
 <br>
 
 ## Details
 
 <details>
-<summary><b>CLI reference</b></summary>
+<summary><b>Install options</b></summary>
 
-### Commands
+From the cloned repository, you can also run `.\install.ps1` in Windows PowerShell or `bash install.sh` on macOS and Linux.
+
+In an interactive terminal, use `↑`/`↓`, `Space`, and `Enter` to choose your harnesses, a preset (`balanced`, `token-saver`, `quality-first`), and optional `Tight-Quota` and `Prefer` patterns. The picker reads the local T3 Code model cache (`~/.t3/caches/*.json`).
+
+```sh
+node bin/cli.mjs install --dry-run  # preview changes
+node bin/cli.mjs install --yes      # install with defaults or supplied flags
+node bin/cli.mjs doctor             # check the installation
+```
+
+</details>
+
+<details>
+<summary><b>Reference</b></summary>
+
+### Routing policy
+
+T3 Code can edit `~/.t3-lite-orch/cache/policy.md` in chat. Try “Disable orchestration on Codex only” or “Pause orchestration (`Hosts: none`)”. After a host change, the agent runs `sync` to apply it. Ask for an orchestrator status or model scorecard to see the active policy, model tiers, and recent outcomes.
+
+The preset controls when to delegate, reasoning effort limits, and when to request independent review. Use `Prefer`, `Tight-Quota`, and `Avoid` to tune model selection. For project settings, add an entry such as `- my-repo: preset=quality-first, prefer=codex/*|antigravity/gemini-*` under `## Project Overrides` in `policy.md`. A linked Git worktree inherits the main checkout’s policy unless it has a path or name override of its own.
+
+```sh
+node bin/cli.mjs config
+node bin/cli.mjs config --preset token-saver --tight-quota "antigravity/claude-*"
+node bin/cli.mjs config --hosts antigravity
+node bin/cli.mjs config --hosts none
+node bin/cli.mjs config --show
+node bin/cli.mjs config --show --repo .
+```
+
+### Delegation and verification
+
+- A native subagent can handle simple subtasks with inherited settings. T3 Code’s `delegate_task` supports explicit model and option selection, cross-provider runs, worktree isolation, background runs, and independent review.
+- Routing uses capability tiers (`T0` light, `T1` standard, `T2` flagship, `T3` main agent). Unranked models start at `T1`. See [evaluation and routing rules](templates/orchestrator-skill/references/routing-guide.md) for calibration and eligibility.
+- The `ROLE: debug` brief calls for a minimal reproducer, a call trace, and one hypothesis at a time. It returns `BLOCKED` after two failed hypotheses. The [orchestrator skill](templates/orchestrator-skill/SKILL.md) describes the three verification gates.
+
+### CLI reference
+
 ```sh
 node bin/cli.mjs install [options]     # install shared store, policy & harness entrypoints
 node bin/cli.mjs config [options]      # update policy/hosts via arrow-key UI or flags
 node bin/cli.mjs doctor                # verify store, policy, host markers, skills & T3 discovery
+node "$HOME/.t3-lite-orch/cli/bin/cli.mjs" sync  # apply Hosts from policy.md (POSIX & PowerShell)
+node "$HOME/.t3-lite-orch/cli/bin/cli.mjs" verify --repo <root> --base <base> --owned <csv> [--json]
 node bin/cli.mjs uninstall [--force]   # remove host markers & skills (--force removes ~/.t3-lite-orch cache too)
 ```
 
-### Options
 | Option | Behavior |
 |---|---|
+| `--repo <root>` | Repository to verify (or resolve effective policy with `config --show`) |
+| `--base <ref>` | Git revision to compare against |
+| `--owned <csv>` | Comma-separated owned paths |
+| `--json` | Print verification results as JSON |
 | `--preset <name>` | `balanced` \| `token-saver` \| `quality-first` |
-| `--hosts <csv>` | Comma-separated host harnesses: `antigravity,claude,codex` |
+| `--hosts <csv>` | Comma-separated host harnesses (`antigravity,claude,codex`) or `none` |
 | `--prefer <csv>` | Preferred models/providers (e.g. `codex/*`) |
 | `--tight-quota <csv>` | Conserve for high-risk audits/failover (e.g. `antigravity/claude-*`) |
 | `--avoid <csv>` | Exclude from automatic selection |
@@ -105,12 +122,9 @@ node bin/cli.mjs uninstall [--force]   # remove host markers & skills (--force r
 | `--skip-t3-sync` | Skip syncing `~/.t3/userdata/providers/antigravity/*/config/skills` |
 | `--help`, `-h` | Show help |
 
-</details>
-
-<details>
-<summary><b>Installed layout & safety guarantees</b></summary>
-
 ### Installed files
+
+- `~/.t3-lite-orch/cli/` — self-contained agent backend (`sync`, `config --show --repo`, `verify`). Gate 1 `verify` deterministically checks owned-file scope across commits, the index, and local changes, fails on deleted test files, and lists changed test files so the main agent reviews their `git diff` directly.
 - `~/.t3-lite-orch/skills/t3-autonomous-orchestrator/` — single source of truth (`SKILL.md`, `references/routing-guide.md`, `references/brief-templates.md`)
 - `~/.t3-lite-orch/cache/` — `policy.md`, `models.md` (30-day TTL), `outcomes.md` (≤ 40 rows)
 - Selected host entrypoints (non-destructive marker block + per-skill link/copy, never overwriting unrelated local skills):
@@ -118,7 +132,8 @@ node bin/cli.mjs uninstall [--force]   # remove host markers & skills (--force r
   - `claude`: `~/.claude/CLAUDE.md`, `~/.claude/skills/t3-autonomous-orchestrator`
   - `codex`: `~/.codex/AGENTS.md`, `~/.agents/skills/t3-autonomous-orchestrator`
 
-### Safety guarantees & tests
+### Installation safeguards
+
 - Zero runtime npm dependencies; zero personal data, secrets, or hardcoded user paths
 - Never reads T3 secret stores; never touches `~/.codex/config.toml` or `mcp_config.json`
 - Blocks writes through unexpected symlinks or paths outside target home

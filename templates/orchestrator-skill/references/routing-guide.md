@@ -21,6 +21,17 @@ Avoid hardcoding specific model IDs, vendors, or arbitrary exclusions into rules
 - Detect the model's reasoning option ID dynamically (`reasoningEffort`, `thought_level`, `effort`, `reasoning_effort`, `variant`) and pass `target.options` matching the tool schema (e.g., `{"<id>": "<allowedValue>"}`; omit if unsupported).
 - Keep paid fast tiers (`serviceTier`, `fastMode`, etc.) at default unless the user explicitly asks. Query unlisted catalog models via `orchestrator_capabilities(search: "...")`.
 
+### Per-project policy
+
+In `~/.t3-lite-orch/cache/policy.md`, put repository-specific settings under `## Project Overrides` using one bullet per project:
+```markdown
+## Project Overrides
+
+- my-auth-repo: preset=quality-first, prefer=codex/*|antigravity/gemini-*
+- C:/work/sandbox: preset=token-saver, tight-quota=antigravity/claude-*, avoid=provider/light-model
+```
+Supported keys are `preset`, `prefer`, `tight-quota`, and `avoid` (join multiple patterns with `|`). Match the checkout by exact path, then basename. If neither matches a linked worktree, repeat the lookup for its main checkout. An explicit project `preset` resets global preset-level custom rules before explicit project fields apply. Inspect the effective policy with `node "$HOME/.t3-lite-orch/cli/bin/cli.mjs" config --show --repo <path>`.
+
 ## 2. Tier × Effort Matrix
 
 | Tier | Workload | Evaluated Model Position | Default Effort (`balanced` / `token-saver` / `quality-first`) |
