@@ -33,20 +33,19 @@ The installer uses Node.js 20+. Pick your harnesses, policy preset, and model pr
 
 ## What you get
 
-- **One setup across harnesses.**<br>
-  Switch between Antigravity, Claude Code, and Codex in T3 Code. Your policy and model history stay in `~/.t3-lite-orch/`.
+On top of T3 Code’s multi-harness setup, delegation, and Git worktrees, **t3-lite-orch** adds automatic model routing and verification so your models work together reliably:
 
-- **Routing based on model performance.**<br>
-  The orchestrator checks which models are available, uses past results to guide routing, and switches models on quota errors or provider outages.
+- **Automatic model routing across your subscriptions.**<br>
+  Stop manually picking models or burning scarce quota on trivial tasks. Simple edits stay on the main agent; larger work is routed across Antigravity, Claude Code, and Codex using live availability and past outcomes, with automatic failover on quota limits or outages.
 
-- **Policy you can change in chat.**<br>
-  Say “Switch policy to `token-saver`” in T3 Code, or set a different preset for one project.
+- **Safer parallel worktrees.**<br>
+  Independent tasks run in parallel with non-overlapping file ownership, and deterministic checks (`verify`) catch out-of-scope edits or deleted tests before changes are integrated.
 
-- **Parallel work with separate file ownership.**<br>
-  T3 Code can run independent edits in separate Git worktrees. The orchestrator checks each worker’s changes against its assigned files.
+- **Independent review and proof before “done”.**<br>
+  Instead of trusting a self-reported finish, the main agent inspects test diffs, runs the relevant checks, and brings in an independent reviewer when risk or policy calls for it.
 
-- **Evidence before “done”.**<br>
-  The main agent inspects test changes, runs the relevant checks, and requests an independent review when the policy calls for one.
+- **Consistent behavior across every harness.**<br>
+  Switch between Antigravity, Claude Code, and Codex in T3 Code without losing your routing rules, project overrides, or model history—and tune the policy mid-chat (e.g., “Switch policy to `token-saver`”).
 
 <br>
 
