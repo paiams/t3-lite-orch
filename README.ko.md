@@ -40,6 +40,8 @@ node bin/cli.mjs doctor
 모든 토큰·라우팅 설정은 단일 파일 `~/.t3-lite-orch/cache/policy.md`에 저장됩니다.
 
 - **T3 Code 채팅에서 말로 바로 변경**: *"정책 `token-saver`로 바꿔줘"*, *"Codex에서만 오케스트레이터 꺼줘"*, *"오케스트레이터 전부 꺼줘(`Hosts: none`)"*라고 말하면 에이전트가 `policy.md`를 직접 수정하고 즉시 반영합니다.
+- 하네스를 바꾸면 에이전트가 `sync`를 실행해 마커와 스킬을 연결하거나 제거합니다. 채팅에서 상태나 모델 평가표를 요청하면 현재 정책, 모델 등급, 최근 실행 결과를 표로 보여 줍니다.
+- 프로젝트별 설정은 같은 파일의 `## Project Overrides`에 둡니다(예: `- my-repo: preset=quality-first, prefer=codex/*|antigravity/gemini-*`). Git worktree에 경로나 이름으로 지정한 설정이 있으면 우선 적용하고, 없으면 원본 checkout의 설정을 따릅니다. `config --show --repo <path>`로 적용 결과를 확인할 수 있습니다.
 - **CLI로 변경 (화살표 선택기 또는 플래그)**:
   ```sh
   node bin/cli.mjs config                                              # 화살표 선택기로 재설정
@@ -52,6 +54,8 @@ node bin/cli.mjs doctor
 <br>
 
 ## What you get
+
+- 같은 프로바이더와 설정으로 처리할 단순 작업은 네이티브 서브에이전트에 맡깁니다. 모델·옵션 지정, 다른 프로바이더 호출, 워크트리 격리, 백그라운드 병렬 실행, 독립 리뷰에는 `delegate_task`를 씁니다.
 
 - **메인 모델·하네스가 바뀌어도 재설치 불필요.**<br>
   스킬과 `policy.md`·`models.md`·`outcomes.md`를 하네스 중립 공용 저장소(`~/.t3-lite-orch/`) 1곳에 둡니다.<br>
@@ -66,7 +70,7 @@ node bin/cli.mjs doctor
   T3 목록에서 고른 `Prefer` / `Tight-Quota` / `Avoid` 패턴과 함께 동작합니다.
 
 - **원인 증명, 선별적 Red-Green & 증거 기반 Gate 1~3.**<br>
-  버그 수정은 최소 재현·호출 추적 후 패치하며 2회 연속 실패 시 전제부터 재검토합니다.<br>
+  `ROLE: debug` 워커는 버그를 최소 입력으로 재현하고 호출 경로를 추적한 뒤 가설을 하나씩 검증합니다. 가설이 두 번 빗나가면 `BLOCKED`로 보고합니다.<br>
   워커 보고를 맹신하지 않고 메인이 소유 파일 이탈 diff, 테스트 삭제·완화·skip 여부, 테스트 `exit 0`를 직접 검증한 뒤 Fresh Context `T2` 독립 리뷰어(가용 시 다른 모델 패밀리 우선)를 거칩니다.
 
 - **비파괴 설치 & 100% 오프라인.**<br>
@@ -85,12 +89,18 @@ node bin/cli.mjs doctor
 node bin/cli.mjs install [options]     # 공용 저장소·정책·선택 하네스 진입점 설치
 node bin/cli.mjs config [options]      # 화살표 UI 또는 플래그로 정책/하네스 변경
 node bin/cli.mjs doctor                # 공용 저장소·정책·하네스 마커·스킬·T3 감지 상태 진단
+node "$HOME/.t3-lite-orch/cli/bin/cli.mjs" sync  # policy.md의 Hosts 적용 (POSIX·PowerShell 공용)
+node "$HOME/.t3-lite-orch/cli/bin/cli.mjs" verify --repo <root> --base <base> --owned <csv> [--json]
 node bin/cli.mjs uninstall [--force]   # 하네스 마커·스킬 제거 (--force 시 ~/.t3-lite-orch 캐시까지 삭제)
 ```
 
 ### 옵션
 | 옵션 | 동작 |
 |---|---|
+| `--repo <root>` | 검증할 저장소 경로 (`config --show`와 함께 쓰면 프로젝트별 적용 정책 출력) |
+| `--base <ref>` | 비교 기준 Git 리비전 |
+| `--owned <csv>` | 쉼표로 구분한 담당 파일 경로 |
+| `--json` | 검증 결과를 JSON으로 출력 |
 | `--preset <name>` | `balanced` \| `token-saver` \| `quality-first` |
 | `--hosts <csv>` | 연결할 하네스 목록 (`antigravity,claude,codex`) |
 | `--prefer <csv>` | 우선 사용할 모델/프로바이더 (예: `codex/*`) |
@@ -111,6 +121,7 @@ node bin/cli.mjs uninstall [--force]   # 하네스 마커·스킬 제거 (--forc
 <summary><b>설치 구조 & 안전성 보장</b></summary>
 
 ### 설치되는 경로
+- `~/.t3-lite-orch/cli/` — 에이전트용 독립 실행 CLI(`sync`, `config --show --repo`, `verify`). Gate 1 `verify`는 커밋·스테이징·작업 트리를 통틀어 담당 범위 이탈 파일과 삭제된 테스트 파일을 결정적으로 차단하고, 수정된 테스트 파일 목록을 뽑아 메인이 `git diff`를 직접 리뷰하도록 안내합니다.
 - `~/.t3-lite-orch/skills/t3-autonomous-orchestrator/` — 단일 원본 (`SKILL.md`, `references/routing-guide.md`, `references/brief-templates.md`)
 - `~/.t3-lite-orch/cache/` — `policy.md`, `models.md` (30일 TTL), `outcomes.md` (최대 40행)
 - 선택한 하네스 진입점 (비파괴 마커 블록 + 스킬 단위 링크/복사, 다른 로컬 스킬 무접촉):

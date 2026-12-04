@@ -1,0 +1,190 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, realpathSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { verifyGate1 } from '../src/verify.mjs';
+
+function fixture(t) {
+  const repo = mkdtempSync(path.join(tmpdir(), 'gate1-'));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=t@example.com', ...args], { cwd: repo, stdio: 'pipe' });
+  const put = (file, contents) => {
+    mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
+    writeFileSync(path.join(repo, file), contents);
+  };
+  const commit = () => { git('add', '.'); git('commit', '-qm', 'fixture'); };
+  git('init', '-q');
+  return { repo, git, put, commit, verify: options => verifyGate1({ repo, ...options }) };
+}
+
+test('unborn repository stays read-only, clean HEAD passes, and historical base checks ownership globs', t => {
+  const { repo, git, put, commit, verify } = fixture(t);
+  put('src/a.mjs', 'initial');
+  git('add', '.');
+  put('src/deep/b', 'new');
+  const beforeObjects = execFileSync('git', ['count-objects'], { cwd: repo, encoding: 'utf8' });
+  assert.deepEqual(verify().changedFiles, ['src/a.mjs', 'src/deep/b']);
+  assert.equal(execFileSync('git', ['count-objects'], { cwd: repo, encoding: 'utf8' }), beforeObjects);
+  commit();
+
+  assert.equal(verify().ok, true);
+  assert.deepEqual(verify().changedFiles, []);
+
+  put('src/a.mjs', 'modified');
+  commit();
+  put('src/deep/b', 'modified');
+  git('add', '.');
+  put('root.mjs', 'new');
+  put('foreign', 'new');
+  const check = owned => verify({ base: 'HEAD~1', owned });
+  assert.deepEqual(check('').changedFiles, ['foreign', 'root.mjs', 'src/a.mjs', 'src/deep/b']);
+  assert.deepEqual(check('').outOfScope, ['foreign', 'root.mjs', 'src/a.mjs', 'src/deep/b']);
+  assert.deepEqual(check('./src/*, *.mjs, ,').outOfScope, ['foreign', 'src/deep/b']);
+  for (const dir of ['src', 'src/', 'src///', 'src/**']) {
+    assert.deepEqual(check([dir]).outOfScope, ['foreign', 'root.mjs']);
+  }
+  for (const all of ['.', './']) assert.deepEqual(check(all).outOfScope, []);
+  assert.deepEqual(verify({ base: 'HEAD~1' }).outOfScope, []);
+});
+
+test('checks committed, staged, and working-tree changes against ownership', t => {
+  const { repo, git, put, commit, verify } = fixture(t);
+  put('src/owned.mjs', 'base\n');
+  put('outside.txt', 'base\n');
+  commit();
+  const base = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
+
+  // Committed out-of-scope edit remains caught even after worktree is restored
+  put('outside.txt', 'committed change\n');
+  commit();
+  put('outside.txt', 'base\n');
+  assert.deepEqual(verify({ base, owned: 'src/' }).outOfScope, ['outside.txt']);
+
+  // Staged out-of-scope edit remains caught even after worktree is restored
+  git('reset', '--hard', base);
+  put('outside.txt', 'staged change\n');
+  git('add', 'outside.txt');
+  put('outside.txt', 'base\n');
+  assert.deepEqual(verify({ base, owned: 'src/' }).outOfScope, ['outside.txt']);
+});
+
+test('absolute owned paths through external and internal directory aliases cover deleted files and globs', t => {
+  const { repo, put, commit, verify } = fixture(t);
+  put('src/a.js', 'before');
+  put('.git/info/exclude', '/alias\n');
+  commit();
+
+  const parent = mkdtempSync(path.join(tmpdir(), 'gate-alias-'));
+  t.after(() => rmSync(parent, { recursive: true, force: true }));
+  const externalAlias = path.join(parent, 'alias');
+  symlinkSync(repo, externalAlias, 'junction');
+  const internalAlias = path.join(realpathSync.native(repo), 'alias');
+  symlinkSync(path.join(repo, 'src'), internalAlias, 'junction');
+
+  rmSync(path.join(repo, 'src/a.js'));
+  for (const pattern of ['src/a.js', 'src/**/*.js']) {
+    assert.deepEqual(verify({ repo: externalAlias, owned: path.join(externalAlias, pattern) }).outOfScope, []);
+  }
+  for (const tail of ['a.js', '**/*.js']) {
+    assert.deepEqual(verify({ owned: path.join(internalAlias, tail) }).outOfScope, []);
+  }
+});
+
+test('flags deleted test files across worktree, index, and commits while listing modified test files for review', t => {
+  const { repo, git, put, commit, verify } = fixture(t);
+  put('src/nested/mod.mjs', 'export const a = 1;\n');
+  put('spec/deleted.js', 'test("old", fn);\n');
+  put('tests/staged-del.test.mjs', 'test("s", fn);\n');
+  put('tests/committed-del.test.mjs', 'test("c", fn);\n');
+  put('tests/edited.test.mjs', 'test("e", fn);\n');
+  put('test_auth.py', 'def test_ok(): pass\n');
+  put('billing_test.go', 'package billing\n');
+  put('tests/fixtures/example.yaml', 'skip: true\n');
+  put('tests/fixtures/input.xml', '<value />\n');
+  put('testimony.js', 'export const x = 1;\n');
+  commit();
+  const base = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
+
+  // Committed deletion even if restored on disk
+  git('rm', '-q', 'tests/committed-del.test.mjs');
+  commit();
+  put('tests/committed-del.test.mjs', 'test("c", fn);\n');
+
+  // Staged deletion even if recreated untracked
+  git('rm', '-q', 'tests/staged-del.test.mjs');
+  put('tests/staged-del.test.mjs', 'test("s", fn);\n');
+
+  // Working tree deletion & edits (including non-code fixtures and non-test filename)
+  rmSync(path.join(repo, 'spec/deleted.js'));
+  put('tests/edited.test.mjs', 'test("e2", fn);\n');
+  put('test_auth.py', 'def test_ok(): assert True\n');
+  put('billing_test.go', 'package billing // updated\n');
+  rmSync(path.join(repo, 'tests/fixtures/example.yaml'));
+  put('tests/fixtures/input.xml', '<value>changed</value>\n');
+  put('testimony.js', 'export const x = 2;\n');
+
+  // Subdirectory invocation must resolve repository root and report exact test lists
+  const result = verifyGate1({ repo: path.join(repo, 'src/nested'), base });
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.deletedTestFiles, [
+    'spec/deleted.js',
+    'tests/committed-del.test.mjs',
+    'tests/staged-del.test.mjs',
+  ]);
+  assert.deepEqual(result.changedTestFiles, [
+    'billing_test.go',
+    'spec/deleted.js',
+    'test_auth.py',
+    'tests/committed-del.test.mjs',
+    'tests/edited.test.mjs',
+    'tests/staged-del.test.mjs',
+  ]);
+
+  // Newly added test file without deletion passes while still appearing in changedTestFiles
+  git('reset', '--hard', base);
+  put('tests/new.test.mjs', 'test("new", fn);\n');
+  const added = verify({ base, owned: 'tests/' });
+  assert.equal(added.ok, true);
+  assert.deepEqual(added.deletedTestFiles, []);
+  assert.deepEqual(added.changedTestFiles, ['tests/new.test.mjs']);
+});
+
+test('runner prints JSON or summary and sets failing exit code', t => {
+  const { repo, put, commit } = fixture(t);
+  put('tests/keep.test.mjs', 'test("k", fn);\n');
+  commit();
+
+  const url = new URL('../src/verify.mjs', import.meta.url).href;
+  const run = (json, owned = 'src,tests') => spawnSync(process.execPath, ['--input-type=module', '-e',
+    `import {runVerify} from ${JSON.stringify(url)}; runVerify({owned:${JSON.stringify(owned)}, json:${json}})`],
+  { cwd: repo, encoding: 'utf8' });
+
+  assert.equal(run(true).status, 0);
+
+  // Modified owned test passes and prints Review test diff line
+  put('tests/keep.test.mjs', 'test("k2", fn);\n');
+  const modText = run(false);
+  assert.equal(modText.status, 0);
+  assert.match(modText.stdout, /PASS: 1 changed.*1 changed test files/);
+  assert.match(modText.stdout, /Review test diff: tests\/keep\.test\.mjs/);
+
+  // Out-of-scope file fails with exit code 1
+  put('extra', 'new');
+  const json = run(true);
+  assert.equal(json.status, 1);
+  assert.deepEqual(JSON.parse(json.stdout).outOfScope, ['extra']);
+  assert.match(run(false).stdout, /FAIL.*2 changed[\s\S]*Out of scope: extra/);
+
+  // Deleted test file fails with exit code 1 and prints Deleted test file line
+  rmSync(path.join(repo, 'tests/keep.test.mjs'));
+  assert.match(run(false, '.').stdout, /FAIL[\s\S]*Deleted test file: tests\/keep\.test\.mjs/);
+});
+
+test('invalid repository and invalid explicit ref throw', t => {
+  const { repo, verify } = fixture(t);
+  assert.throws(() => verify({ base: '--all' }));
+  rmSync(path.join(repo, '.git'), { recursive: true, force: true });
+  assert.throws(() => verify());
+});

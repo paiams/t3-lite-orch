@@ -83,3 +83,27 @@ RETRY CONTEXT (Attempt <2|3> of 3 — Fresh Context)
 - DO NOT REPEAT: <1–2 lines describing the failed approach or forbidden path>
 - Correction: <tightened spec, resolved blocking decision, or fix direction>
 ```
+
+## 5. Debug / Root-Cause Worker
+Invoke `delegate_task` with `role: "implementation"` (when fixing within owned files) or `role: "research"` (when tracing read-only).
+
+```text
+[DELEGATED WORKER — DO NOT ORCHESTRATE OR SPAWN SUBAGENTS]
+ROLE: debug | UNIT: <D1>
+
+OBJECTIVE: <expected behavior and observed failure>
+CONTEXT: Root <absolute path> | Base <sha> | Owned files <paths> | Reproduction input <input>
+1. Reproduce the failure with the smallest input and record the command and output.
+2. Trace the call and data flow to the first divergence from expected behavior.
+3. Test one hypothesis at a time. Record its prediction and the observed result.
+4. After two failed hypotheses, stop and return Status: BLOCKED with the missing evidence.
+5. Once confirmed, fix within owned files and rerun the reproducer and relevant tests.
+CONSTRAINTS: No test tampering or leftover processes. Return BLOCKED if the fix exceeds scope.
+
+REPORT BACK
+Status: DONE | BLOCKED
+Reproducer and trace: <command, output, path:line of divergence>
+Hypotheses: <prediction and observation for each>
+Fix and verification: <files, commit if applicable, commands and results>
+Blocking question: <question or none>
+```

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { removeMarkerBlock, upsertMarkerBlock } from './config-merge.mjs';
 import {
@@ -10,6 +11,7 @@ import {
   normalizePolicy,
   parsePolicyMd,
   renderPolicyMd,
+  resolvePolicyForProject,
 } from './policy.mjs';
 import { selectMany, selectOne } from './prompt-ui.mjs';
 import {
@@ -37,6 +39,27 @@ function read(file) {
 
 function wrapFileError(file, error) {
   return Error(`${error.message} (${file})`, { cause: error });
+}
+
+function canonicalPath(file) {
+  if (path.isAbsolute(file) && fs.existsSync(file)) return fs.realpathSync.native(file);
+}
+
+function resolveRepoRoot(project) {
+  if (!fs.existsSync(project)) return project;
+  const result = spawnSync('git', ['-C', project, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' });
+  if (result.status !== 0) return project;
+  const toplevel = result.stdout.trim();
+  return toplevel ? path.resolve(toplevel) : project;
+}
+
+function mainWorktreePath(project) {
+  // Linked checkouts have a .git file. Plain directories still support policy lookup without Git.
+  if (!fs.lstatSync(path.join(project, '.git'), { throwIfNoEntry: false })?.isFile()) return;
+  const result = spawnSync('git', ['-C', project, 'worktree', 'list', '--porcelain', '-z'], { encoding: 'utf8' });
+  if (result.status !== 0) return;
+  const [worktree, state] = result.stdout.split('\0', 2);
+  if (state !== 'bare' && worktree.startsWith('worktree ')) return worktree.slice('worktree '.length);
 }
 
 function hasExplicitPolicyFlags(options) {
@@ -125,6 +148,7 @@ async function runWizard({ home, currentPolicy, stdin, stdout }) {
     prefer,
     tightQuota,
     avoid: currentPolicy?.avoid ?? [],
+    ...(currentPolicy?.projects ? { projects: currentPolicy.projects } : {}),
   });
 }
 
@@ -142,6 +166,7 @@ async function run(mode, options = {}) {
   } = options;
   const home = path.resolve(targetHome !== undefined ? targetHome : os.homedir());
   const store = path.join(home, orch.storeDir || '.t3-lite-orch');
+  const storeCli = path.join(store, orch.cliDir || 'cli');
   const storeSkills = path.join(store, 'skills');
   const storeSkill = path.join(storeSkills, orch.skillName);
   const storeCache = path.join(store, 'cache');
@@ -151,14 +176,19 @@ async function run(mode, options = {}) {
   const skillTemplateDir = path.join(root, orch.skillTemplateDir);
   const cacheTemplateDir = path.join(root, orch.cacheTemplateDir);
 
-  function checkPath(file) {
-    let p = path.resolve(file);
+  function checkPath(file, directory = false) {
+    const target = path.resolve(file);
+    let p = target;
     while (p !== home) {
       if (path.relative(home, p).startsWith('..') || path.dirname(p) === p) {
         throw Error('Outside target home: ' + file);
       }
-      if (fs.lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      const stat = fs.lstatSync(p, { throwIfNoEntry: false });
+      if (stat?.isSymbolicLink()) {
         throw Error('Unexpected symlink: ' + p);
+      }
+      if (stat && (directory || p !== target) && !stat.isDirectory()) {
+        throw Error('Expected directory: ' + p);
       }
       p = path.dirname(p);
     }
@@ -178,23 +208,106 @@ async function run(mode, options = {}) {
         fs.copyFileSync(file, bak);
       }
     }
-    fs.writeFileSync(file, content, { mode: 0o600 });
+    const existingStat = fs.lstatSync(file, { throwIfNoEntry: false });
+    const fileMode = existingStat ? (existingStat.mode & 0o777) : 0o600;
+    const tmp = `${file}.t3orch.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
+    checkPath(tmp);
+    try {
+      fs.writeFileSync(tmp, content, { mode: fileMode });
+      if (existingStat && !win) fs.chmodSync(tmp, fileMode);
+      fs.renameSync(tmp, file);
+    } catch (error) {
+      try {
+        fs.rmSync(tmp, { force: true });
+      } catch {}
+      throw error;
+    }
   }
 
-  function copyTree(source, dest, keep) {
+  function copyTree(source, dest, preflight = false) {
     for (const entry of fs.readdirSync(source, { withFileTypes: true })) {
       const from = path.join(source, entry.name);
       const to = path.join(dest, entry.name);
-      if (entry.isDirectory()) copyTree(from, to, keep);
-      else if (!keep || !fs.existsSync(to)) write(to, read(from));
+      if (preflight) {
+        checkPath(to);
+        const stat = fs.lstatSync(to, { throwIfNoEntry: false });
+        if (!stat) continue;
+        if (entry.isDirectory() ? !stat.isDirectory() : !stat.isFile()) {
+          throw Error('Unexpected file type at skill path: ' + to);
+        }
+      }
+      if (entry.isDirectory()) copyTree(from, to, preflight);
+      else if (!preflight) write(to, read(from));
+    }
+  }
+
+  function pruneStale(source, dest) {
+    if (!fs.existsSync(dest)) return;
+    checkPath(dest);
+    const sourceNames = new Set(fs.readdirSync(source));
+    for (const entry of fs.readdirSync(dest, { withFileTypes: true })) {
+      const target = path.join(dest, entry.name);
+      if (!sourceNames.has(entry.name)) {
+        checkPath(target);
+        console.log((dryRun ? 'Would remove ' : 'Remove ') + target);
+        if (!dryRun) fs.rmSync(target, { recursive: true, force: true });
+      } else if (entry.isDirectory()) {
+        pruneStale(path.join(source, entry.name), target);
+      }
+    }
+  }
+
+  function isSelfCliRuntime() {
+    const resolvedRoot = fs.existsSync(root) ? fs.realpathSync.native(root) : path.resolve(root);
+    const resolvedCli = fs.existsSync(storeCli) ? fs.realpathSync.native(storeCli) : path.resolve(storeCli);
+    return win ? resolvedRoot.toLowerCase() === resolvedCli.toLowerCase() : resolvedRoot === resolvedCli;
+  }
+
+  function preflightStore(shouldWritePolicy) {
+    if (!isSelfCliRuntime()) {
+      for (const dir of ['bin', 'src', 'templates']) {
+        copyTree(path.join(root, dir), path.join(storeCli, dir), true);
+      }
+      for (const file of ['manifest.json', 'package.json']) {
+        const destFile = path.join(storeCli, file);
+        checkPath(destFile);
+        const stat = fs.lstatSync(destFile, { throwIfNoEntry: false });
+        if (stat && !stat.isFile()) throw Error('Unexpected file type at path: ' + destFile);
+      }
+    }
+    copyTree(skillTemplateDir, storeSkill, true);
+    for (const entry of fs.readdirSync(cacheTemplateDir, { withFileTypes: true })) {
+      if (!entry.isFile() || entry.name === 'policy.md') continue;
+      const to = path.join(storeCache, entry.name);
+      if (!force && fs.existsSync(to)) continue;
+      checkPath(to);
+    }
+    if (shouldWritePolicy) checkPath(policyFile);
+  }
+
+  function installCliRuntime() {
+    if (isSelfCliRuntime()) return;
+    for (const dir of ['bin', 'src', 'templates']) {
+      const srcDir = path.join(root, dir);
+      const destDir = path.join(storeCli, dir);
+      copyTree(srcDir, destDir, false);
+      pruneStale(srcDir, destDir);
+    }
+    for (const file of ['manifest.json', 'package.json']) {
+      write(path.join(storeCli, file), read(path.join(root, file)));
     }
   }
 
   function isLinkedTo(linkPath, targetPath) {
     try {
-      return fs.existsSync(linkPath)
-        && fs.existsSync(targetPath)
-        && fs.realpathSync(linkPath) === fs.realpathSync(targetPath);
+      if (fs.existsSync(linkPath) && fs.existsSync(targetPath)) {
+        if (fs.realpathSync(linkPath) === fs.realpathSync(targetPath)) return true;
+      }
+      const stat = fs.lstatSync(linkPath, { throwIfNoEntry: false });
+      if (!stat?.isSymbolicLink()) return false;
+      const rawTarget = path.resolve(path.dirname(linkPath), fs.readlinkSync(linkPath));
+      const expected = path.resolve(targetPath);
+      return win ? rawTarget.toLowerCase() === expected.toLowerCase() : rawTarget === expected;
     } catch {
       return false;
     }
@@ -215,6 +328,7 @@ async function run(mode, options = {}) {
       if (stat.isDirectory()) {
         console.log((dryRun ? 'Would sync ' : 'Sync ') + destSkill);
         copyTree(skillTemplateDir, destSkill, false);
+        pruneStale(skillTemplateDir, destSkill);
         return;
       }
       throw Error('Unexpected file at skill path: ' + destSkill);
@@ -233,6 +347,7 @@ async function run(mode, options = {}) {
     const parent = path.dirname(destSkill);
     if (!fs.existsSync(parent)) return;
     checkPath(parent);
+    if (!fs.lstatSync(parent).isDirectory()) return;
     const stat = fs.lstatSync(destSkill, { throwIfNoEntry: false });
     if (!stat) return;
     if (stat.isSymbolicLink()) {
@@ -284,7 +399,12 @@ async function run(mode, options = {}) {
     for (const config of listT3Configs()) {
       const destSkills = path.join(config, 'skills');
       const destStat = fs.lstatSync(destSkills, { throwIfNoEntry: false });
-      if (destStat && !destStat.isSymbolicLink() && destStat.isDirectory()) {
+      if (destStat?.isSymbolicLink()) {
+        if (isLinkedTo(destSkills, storeSkills)) {
+          console.log((dryRun ? 'Would unlink ' : 'Unlink ') + destSkills);
+          if (!dryRun) fs.rmSync(destSkills, { force: true });
+        }
+      } else if (destStat?.isDirectory()) {
         removeSkillEntry(path.join(destSkills, orch.skillName));
       }
     }
@@ -320,37 +440,78 @@ async function run(mode, options = {}) {
     if (hostId === 'antigravity') removeAntigravityT3();
   }
 
-  function reconcileHosts(targetHosts, { pruneUnselected = false } = {}) {
+  function preflightHosts(targetHosts, { pruneUnselected = false } = {}) {
     const unselected = pruneUnselected
       ? SUPPORTED_HOSTS.map(h => h.id).filter(id => !targetHosts.includes(id))
       : [];
-    // Preflight marker validation before mutating any host files
+    // Preflight marker & destination path validation before mutating any host files
     for (const id of unselected) {
-      const rulePath = path.join(home, HOST_BY_ID[id].ruleRelPath);
-      if (!fs.existsSync(rulePath)) continue;
-      try {
-        removeMarkerBlock(read(rulePath), ...markers);
-      } catch (error) {
-        throw wrapFileError(rulePath, error);
+      const host = HOST_BY_ID[id];
+      const rulePath = path.join(home, host.ruleRelPath);
+      if (fs.existsSync(rulePath)) {
+        checkPath(rulePath);
+        try {
+          removeMarkerBlock(read(rulePath), ...markers);
+        } catch (error) {
+          throw wrapFileError(rulePath, error);
+        }
       }
+      const skillParent = path.join(home, host.skillParentRelPath);
+      if (fs.existsSync(skillParent)) checkPath(skillParent);
     }
     for (const id of targetHosts) {
-      const rulePath = path.join(home, HOST_BY_ID[id].ruleRelPath);
+      const host = HOST_BY_ID[id];
+      const rulePath = path.join(home, host.ruleRelPath);
+      checkPath(rulePath);
       try {
         upsertMarkerBlock(read(rulePath), ruleBlock, ...markers);
       } catch (error) {
         throw wrapFileError(rulePath, error);
       }
+      checkSkillDestination(path.join(home, host.skillParentRelPath));
+    }
+    if (targetHosts.includes('antigravity')) {
+      for (const config of listT3Configs()) {
+        const dir = path.join(config, 'skills');
+        const stat = fs.lstatSync(dir, { throwIfNoEntry: false });
+        if (stat?.isSymbolicLink()) continue;
+        if (stat && !stat.isDirectory()) throw Error('Unexpected file at skill path: ' + dir);
+        checkSkillDestination(dir);
+      }
+    }
+    function checkSkillDestination(skillParent) {
+      checkPath(skillParent, true);
+      const destSkill = path.join(skillParent, orch.skillName);
+      const destStat = fs.lstatSync(destSkill, { throwIfNoEntry: false });
+      if (destStat) {
+        if (destStat.isSymbolicLink() && !isLinkedTo(destSkill, storeSkill)) {
+          throw Error('Unexpected symlink: ' + destSkill);
+        }
+        if (!destStat.isSymbolicLink() && !destStat.isDirectory()) {
+          throw Error('Unexpected file at skill path: ' + destSkill);
+        }
+        if (destStat.isDirectory()) copyTree(skillTemplateDir, destSkill, true);
+      }
+    }
+    return unselected;
+  }
+
+  function reconcileHosts(targetHosts, { pruneUnselected = false, ensureStoreSkill = false, skipPreflight = false } = {}) {
+    const unselected = skipPreflight
+      ? (pruneUnselected ? SUPPORTED_HOSTS.map(h => h.id).filter(id => !targetHosts.includes(id)) : [])
+      : preflightHosts(targetHosts, { pruneUnselected });
+    if (ensureStoreSkill && targetHosts.length > 0 && !fs.existsSync(storeSkill)) {
+      copyTree(skillTemplateDir, storeSkill, false);
     }
     for (const id of unselected) uninstallHost(id);
     for (const id of targetHosts) installHost(id);
   }
 
-  function loadExistingPolicy() {
+  function loadExistingPolicy(parseOptions) {
     const raw = read(policyFile);
     if (!raw) return null;
     try {
-      return parsePolicyMd(raw);
+      return parsePolicyMd(raw, parseOptions);
     } catch (error) {
       throw wrapFileError(policyFile, error);
     }
@@ -400,6 +561,7 @@ async function run(mode, options = {}) {
     }
 
     const coreFiles = [
+      path.join(storeCli, 'bin/cli.mjs'),
       path.join(storeSkill, 'SKILL.md'),
       path.join(storeSkill, 'references/routing-guide.md'),
       path.join(storeSkill, 'references/brief-templates.md'),
@@ -443,7 +605,15 @@ async function run(mode, options = {}) {
     const existing = loadExistingPolicy();
     if (show) {
       if (rawExisting) {
-        console.log(rawExisting.trimEnd());
+        if (options.repo) {
+          const project = path.resolve(options.repo);
+          const toplevel = existing.projects ? resolveRepoRoot(project) : project;
+          const mainWorktree = existing.projects && mainWorktreePath(toplevel);
+          const fallbacks = [toplevel !== project ? toplevel : null, mainWorktree].filter(Boolean);
+          console.log(renderPolicyMd(resolvePolicyForProject(existing, project, { mainWorktree: fallbacks, canonicalPath })).trimEnd());
+        } else {
+          console.log(rawExisting.trimEnd());
+        }
       } else {
         console.log('No policy.md found at ' + policyFile + '. Run "t3-lite-orch install" first.');
       }
@@ -480,6 +650,16 @@ async function run(mode, options = {}) {
     return;
   }
 
+  if (mode === 'sync') {
+    const existing = loadExistingPolicy({ requireHosts: true });
+    if (!existing) {
+      throw Error('No policy.md found at ' + policyFile + '. Run "t3-lite-orch install" first.');
+    }
+    reconcileHosts(existing.hosts, { pruneUnselected: true, ensureStoreSkill: true });
+    console.log('Synced hosts: ' + (existing.hosts.join(', ') || 'none'));
+    return;
+  }
+
   if (mode === 'install') {
     const existing = loadExistingPolicy();
     const providers = discoverT3Providers(home);
@@ -513,10 +693,16 @@ async function run(mode, options = {}) {
       targetPolicy = normalizePolicy({ ...DEFAULT_POLICY, hosts: existing?.hosts || defaultHosts });
     }
 
+    const pruneUnselected = shouldPrompt || options.hosts !== undefined;
+    preflightStore(shouldWritePolicy);
+    preflightHosts(targetPolicy.hosts, { pruneUnselected });
+
+    installCliRuntime();
     copyTree(skillTemplateDir, storeSkill, false);
+    pruneStale(skillTemplateDir, storeSkill);
     copyCacheFiles();
 
-    reconcileHosts(targetPolicy.hosts, { pruneUnselected: shouldPrompt || options.hosts !== undefined });
+    reconcileHosts(targetPolicy.hosts, { pruneUnselected, skipPreflight: true });
 
     if (shouldWritePolicy) {
       write(policyFile, renderPolicyMd(targetPolicy));
@@ -528,7 +714,7 @@ async function run(mode, options = {}) {
 
   // uninstall
   for (const host of SUPPORTED_HOSTS) uninstallHost(host.id);
-  const dirsToRemove = force ? [store] : [storeSkill];
+  const dirsToRemove = force ? [store] : [storeSkill, storeCli];
   for (const dir of dirsToRemove) {
     checkPath(dir);
     if (fs.existsSync(dir)) {
@@ -541,5 +727,6 @@ async function run(mode, options = {}) {
 
 export const runInstall = options => run('install', options);
 export const runConfig = options => run('config', options);
+export const runSync = options => run('sync', options);
 export const runUninstall = options => run('uninstall', options);
 export const runDoctor = options => run('doctor', options);

@@ -3,6 +3,7 @@
   "name": "t3-lite-orch",
   "orchestrator": {
     "storeDir": ".t3-lite-orch",
+    "cliDir": "cli",
     "skillName": "t3-autonomous-orchestrator",
     "startMarker": "<!-- t3-autonomous-orchestrator:start -->",
     "endMarker": "<!-- t3-autonomous-orchestrator:end -->",

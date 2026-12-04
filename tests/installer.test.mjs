@@ -346,8 +346,10 @@ test('T3 sync handles copy fallback and pre-existing real skills directories saf
   const realConfig = path.join(home, '.t3/userdata/providers/antigravity/real-dir/config');
   const localSkill = path.join(realConfig, 'skills/local-skill/SKILL.md');
   const realOrchSkill = path.join(realConfig, 'skills', orchestrator.skillName, 'SKILL.md');
+  const staleOrchFile = path.join(realConfig, 'skills', orchestrator.skillName, 'references/obsolete.md');
   fixture(localSkill, '# Local skill\n');
   fixture(realOrchSkill, '# Stale copy\n');
+  fixture(staleOrchFile, '# Should be pruned\n');
 
   await runInstall({ targetHome: home });
   assert.ok(symlinkMock.mock.callCount() >= 1);
@@ -357,6 +359,7 @@ test('T3 sync handles copy fallback and pre-existing real skills directories saf
   const fallbackOrchSkill = path.join(fallbackConfig, 'skills', orchestrator.skillName, 'SKILL.md');
   assert.equal(read(fallbackOrchSkill), expectedSkill);
   assert.equal(read(realOrchSkill), expectedSkill);
+  assert.equal(fs.existsSync(staleOrchFile), false);
   assert.equal(read(localSkill), '# Local skill\n');
 
   const doc = runCli(home, ['doctor']);
@@ -378,6 +381,9 @@ test('install includes file path on malformed marker and doctor continues report
   const failed = runCli(home, ['install']);
   assert.notEqual(failed.status, 0);
   assert.match(failed.stderr, /GEMINI\.md/);
+  assert.doesNotMatch(failed.stderr, /Usage:/);
+  // Preflight must fail before writing cli/, skills/, or cache/ into shared store
+  assert.equal(fs.existsSync(path.join(home, storeDir)), false);
 
   const doc = runCli(home, ['doctor']);
   assert.equal(doc.status, 0);
@@ -406,6 +412,117 @@ test('installer refuses to write through an unexpected symlink inside target hom
   assert.equal(read(targetFile), 'untouched\n');
 });
 
+test('host switch preflights the skills directory before changing either host', t => {
+  const home = temporaryHome(t);
+  assert.equal(runCli(home, ['install', '--hosts', 'codex']).status, 0);
+  const codexRules = path.join(home, '.codex/AGENTS.md');
+  const claudeRules = path.join(home, '.claude/CLAUDE.md');
+  const policy = path.join(home, storeDir, 'cache/policy.md');
+  const before = [read(codexRules), read(policy)];
+  fixture(path.join(home, '.claude/skills'), 'user file');
+  const result = runCli(home, ['config', '--hosts', 'claude']);
+  assert.equal(result.status, 1);
+  assert.deepEqual([read(codexRules), read(policy)], before);
+  assert.equal(fs.existsSync(claudeRules), false);
+  assert.ok(fs.existsSync(path.join(home, '.agents/skills', orchestrator.skillName, 'SKILL.md')));
+});
+
+test('sync requires explicit Hosts before reconciling the installed hosts', t => {
+  const home = temporaryHome(t);
+  assert.equal(runCli(home, ['install', '--hosts', 'codex']).status, 0);
+  const policy = path.join(home, storeDir, 'cache/policy.md');
+  const codexRules = path.join(home, '.codex/AGENTS.md');
+  const before = read(codexRules);
+  const original = read(policy);
+  for (const field of ['', '- Hosts: ', '- Hosts: , ']) {
+    const incomplete = original.replace(/^- Hosts:.*$/m, field);
+    fixture(policy, incomplete);
+    const result = runCli(home, ['sync']);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Hosts/);
+    assert.equal(read(codexRules), before);
+    assert.equal(read(policy), incomplete);
+    assert.equal(fs.existsSync(path.join(home, '.gemini/GEMINI.md')), false);
+  }
+});
+
+test('detaching a host preserves a regular file at the old skills directory', t => {
+  const home = temporaryHome(t);
+  assert.equal(runCli(home, ['install', '--hosts', 'codex']).status, 0);
+  const oldSkills = path.join(home, '.agents/skills');
+  fs.renameSync(oldSkills, oldSkills + '-saved');
+  fixture(oldSkills, 'keep this file');
+  const result = runCli(home, ['config', '--hosts', 'none']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(read(oldSkills), 'keep this file');
+  assert.doesNotMatch(read(path.join(home, '.codex/AGENTS.md')), /t3-autonomous-orchestrator:start/);
+  assert.match(read(path.join(home, storeDir, 'cache/policy.md')), /^- Hosts: none$/m);
+});
+
+test('linked checkout inherits the main repository policy until it has its own override', t => {
+  const home = temporaryHome(t);
+  const main = path.join(home, 'auth repo');
+  const linked = path.join(home, 'worker');
+  const git = (...args) => {
+    const r = spawnSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args],
+      { cwd: home, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+  };
+  git('init', '-q', main);
+  git('-C', main, 'commit', '--allow-empty', '-qm', 'base');
+  git('-C', main, 'worktree', 'add', '-q', '--detach', linked);
+  const policy = path.join(home, storeDir, 'cache/policy.md');
+  const nested = path.join(linked, 'src/nested');
+  fs.mkdirSync(nested, { recursive: true });
+  const show = (repoPath = linked) => {
+    const r = spawnSync(process.execPath, [path.join(root, 'bin/cli.mjs'), 'config', '--target-home', home,
+      '--show', '--repo', repoPath], { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout;
+  };
+  const base = '- Preset: balanced\n- Hosts: codex\n\n## Project Overrides\n';
+  for (const name of [path.basename(main), fs.realpathSync(main)]) {
+    fixture(policy, base + '- ' + name + ': preset=quality-first, avoid=provider/limited\n');
+    const inherited = show();
+    assert.match(inherited, /^- Avoid: provider\/limited$/m);
+    assert.match(inherited, /^- Preset: quality-first$/m);
+    assert.match(show(nested), /^- Preset: quality-first$/m);
+    fs.appendFileSync(policy, '- worker: preset=token-saver\n');
+    assert.match(show(), /^- Preset: token-saver$/m);
+    assert.match(show(nested), /^- Preset: token-saver$/m);
+  }
+});
+
+test('relative project lookup, command-specific flags and T3 preflight', t => {
+  const home = temporaryHome(t);
+  for (const args of [['sync', '--preset', 'balanced'], ['config', '--repo', '.'], ['install', '--json']]) {
+    assert.equal(runCli(home, args).status, 1);
+  }
+  assert.deepEqual(fs.readdirSync(home), []);
+  assert.equal(runCli(home, ['install', '--hosts', 'codex']).status, 0);
+  const policy = path.join(home, storeDir, 'cache/policy.md');
+  fs.appendFileSync(policy, '\n## Project Overrides\n- ' + path.basename(home) + ': preset=quality-first\n');
+  const shown = runCli(home, ['config', '--show', '--repo', '.']);
+  assert.match(shown.stdout, /^- Preset: quality-first$/m);
+  const before = read(path.join(home, '.codex/AGENTS.md'));
+  const dest = path.join(home, '.t3/userdata/providers/antigravity/sample/config/skills', orchestrator.skillName);
+  fixture(dest, 'occupied');
+  const result = runCli(home, ['config', '--hosts', 'antigravity']);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Unexpected file at skill path/);
+  assert.equal(read(path.join(home, '.codex/AGENTS.md')), before);
+  assert.equal(fs.existsSync(path.join(home, '.gemini/GEMINI.md')), false);
+  fs.unlinkSync(dest);
+  fs.mkdirSync(path.join(dest, 'SKILL.md'), { recursive: true });
+  const savedPolicy = read(policy);
+  const nested = runCli(home, ['config', '--hosts', 'antigravity']);
+  assert.equal(nested.status, 1);
+  assert.match(nested.stderr, /SKILL\.md/);
+  assert.equal(read(path.join(home, '.codex/AGENTS.md')), before);
+  assert.equal(fs.existsSync(path.join(home, '.gemini/GEMINI.md')), false);
+  assert.equal(read(policy), savedPolicy);
+});
+
 test('CLI rejects unknown commands, unknown flags, invalid presets, and empty target-home before writing', t => {
   const home = temporaryHome(t);
   for (const args of [['bogus'], ['install', '--unknown-flag'], ['install', '--preset', 'turbo'], ['install', '--hosts', 'unknown']]) {
@@ -420,4 +537,207 @@ test('CLI rejects unknown commands, unknown flags, invalid presets, and empty ta
   assert.notEqual(emptyTarget.status, 0);
   assert.match(emptyTarget.stderr, /target home/i);
   assert.deepEqual(fs.readdirSync(home), []);
+});
+
+test('install deploys self-contained backend CLI (~/.t3-lite-orch/cli) that runs sync and doctor independently and cleans up on uninstall', t => {
+  const home = temporaryHome(t);
+  const geminiMd = path.join(home, '.gemini/GEMINI.md');
+  fixture(geminiMd, '# Keep Gemini prose\n');
+  const codexMd = path.join(home, '.codex/AGENTS.md');
+  fixture(codexMd, '# Keep Codex prose\n');
+
+  const installed = runCli(home, ['install', '--hosts', 'antigravity']);
+  assert.equal(installed.status, 0, installed.stderr);
+
+  const backendCli = path.join(home, storeDir, 'cli/bin/cli.mjs');
+  assert.equal(fs.existsSync(backendCli), true);
+  // Ensure no leftover atomic-write temporary files remain
+  const gemEntries = fs.readdirSync(path.join(home, '.gemini'));
+  assert.equal(gemEntries.some(name => name.endsWith('.tmp')), false);
+
+  const runInstalledCli = args => spawnSync(process.execPath, [backendCli, ...args, '--target-home', home], {
+    cwd: home,
+    encoding: 'utf8',
+    timeout: 10_000,
+    env: {
+      ...(process.platform === 'win32' ? { SystemRoot: process.env.SystemRoot } : {}),
+      PATH: '',
+      HOME: home,
+      USERPROFILE: home,
+    },
+  });
+
+  // Running install from the installed backend itself is a safe no-op (no self-copy corruption)
+  const selfInstall = runInstalledCli(['install']);
+  assert.equal(selfInstall.status, 0, selfInstall.stderr);
+
+  // Reinstalling from source prunes stale files inside ~/.t3-lite-orch/cli/
+  const staleFile = path.join(home, storeDir, 'cli/src/stale-removed.mjs');
+  fixture(staleFile, '// stale\n');
+  assert.equal(runCli(home, ['install']).status, 0);
+  assert.equal(fs.existsSync(staleFile), false);
+
+  // config --show --repo resolves matching Project Overrides
+  const policyPath = path.join(home, storeDir, 'cache/policy.md');
+  fs.writeFileSync(policyPath, read(policyPath) + '\n## Project Overrides\n\n- my-auth-repo: preset=quality-first, prefer=codex/*\n', 'utf8');
+  const effectiveShown = runInstalledCli(['config', '--show', '--repo', path.join(home, 'work/my-auth-repo')]);
+  assert.equal(effectiveShown.status, 0, effectiveShown.stderr);
+  assert.match(effectiveShown.stdout, /- Preset: quality-first/);
+  assert.match(effectiveShown.stdout, /- Prefer: codex\/\*/);
+
+  // Doctor reports the installed backend CLI present
+  const doc = runInstalledCli(['doctor']);
+  assert.equal(doc.status, 0, doc.stderr);
+  assert.match(doc.stdout, /cli[\\/]bin[\\/]cli\.mjs present/);
+
+  // Simulate live chat edit to policy.md adding codex -> sync attaches codex marker & skill
+  fs.writeFileSync(policyPath, read(policyPath).replace(/- Hosts: .*/, '- Hosts: antigravity, codex'), 'utf8');
+  const syncedAdd = runInstalledCli(['sync']);
+  assert.equal(syncedAdd.status, 0, syncedAdd.stderr);
+  assert.match(syncedAdd.stdout, /Synced hosts: antigravity, codex/);
+  assert.match(read(codexMd), /^# Keep Codex prose\n/);
+  assert.match(read(codexMd), /t3-autonomous-orchestrator:start/);
+  assert.equal(fs.existsSync(path.join(home, '.agents/skills', orchestrator.skillName, 'SKILL.md')), true);
+
+  // Simulate chat pause (Hosts: none) -> sync removes all host markers & skills while preserving prose and cache
+  fs.writeFileSync(policyPath, read(policyPath).replace(/- Hosts: .*/, '- Hosts: none'), 'utf8');
+  const syncedPause = runInstalledCli(['sync']);
+  assert.equal(syncedPause.status, 0, syncedPause.stderr);
+  assert.match(syncedPause.stdout, /Synced hosts: none/);
+  assert.equal(read(geminiMd), '# Keep Gemini prose\n');
+  assert.equal(read(codexMd), '# Keep Codex prose\n');
+  assert.equal(fs.existsSync(path.join(home, '.gemini/config/skills', orchestrator.skillName)), false);
+  assert.equal(fs.existsSync(path.join(home, '.agents/skills', orchestrator.skillName)), false);
+  assert.equal(fs.existsSync(policyPath), true);
+
+  // Regular uninstall removes cli/ and skills/ while keeping cache/
+  const uninst = runCli(home, ['uninstall']);
+  assert.equal(uninst.status, 0, uninst.stderr);
+  assert.equal(fs.existsSync(path.join(home, storeDir, 'cli')), false);
+  assert.equal(fs.existsSync(path.join(home, storeDir, 'skills', orchestrator.skillName)), false);
+  assert.equal(fs.existsSync(policyPath), true);
+});
+
+test('sync fails cleanly when policy.md is missing or a host marker is malformed without partial writes', t => {
+  const home = temporaryHome(t);
+  const missing = runCli(home, ['sync']);
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stderr, /No policy\.md found/i);
+  assert.doesNotMatch(missing.stderr, /Usage:/);
+
+  assert.equal(runCli(home, ['install', '--hosts', 'antigravity']).status, 0);
+  const policyPath = path.join(home, storeDir, 'cache/policy.md');
+  const claudeMd = path.join(home, '.claude/CLAUDE.md');
+  fixture(claudeMd, orchestrator.startMarker + '\nbroken\n');
+  fs.writeFileSync(policyPath, read(policyPath).replace(/- Hosts: .*/, '- Hosts: claude, codex'), 'utf8');
+
+  const failed = runCli(home, ['sync']);
+  assert.notEqual(failed.status, 0);
+  assert.match(failed.stderr, /CLAUDE\.md/);
+  // Preflight must block codex from being partially installed
+  assert.equal(fs.existsSync(path.join(home, '.codex/AGENTS.md')), false);
+
+  // Even when shared storeSkill is missing, malformed marker preflight must fail before recreating it
+  const storeSkillDir = path.join(home, storeDir, 'skills', orchestrator.skillName);
+  fs.rmSync(storeSkillDir, { recursive: true, force: true });
+  const failedNoSkill = runCli(home, ['sync']);
+  assert.notEqual(failedNoSkill.status, 0);
+  assert.equal(fs.existsSync(storeSkillDir), false);
+
+  // When a target host's skill parent is an unexpected symlink, sync must fail preflight before writing its marker
+  fs.rmSync(claudeMd, { force: true });
+  const outside = temporaryHome(t);
+  fs.mkdirSync(path.join(home, '.agents'), { recursive: true });
+  fs.symlinkSync(outside, path.join(home, '.agents/skills'), process.platform === 'win32' ? 'junction' : 'dir');
+  fs.writeFileSync(policyPath, read(policyPath).replace(/- Hosts: .*/, '- Hosts: codex'), 'utf8');
+  const failedSkillParent = runCli(home, ['sync']);
+  assert.notEqual(failedSkillParent.status, 0);
+  assert.match(failedSkillParent.stderr, /Unexpected symlink/);
+  assert.equal(fs.existsSync(path.join(home, '.codex/AGENTS.md')), false);
+});
+
+test('wizard preset change preserves Project Overrides and sync detaches Antigravity T3 store-skills symlink on Hosts: none', async t => {
+  const home = temporaryHome(t);
+  t.mock.method(console, 'log', () => {});
+  assert.equal(runCli(home, ['install', '--hosts', 'antigravity']).status, 0);
+
+  // Add Project Overrides to policy.md, then change global preset via interactive wizard
+  const policyPath = path.join(home, storeDir, 'cache/policy.md');
+  fs.writeFileSync(policyPath, read(policyPath) + '\n## Project Overrides\n\n- my-repo: preset=quality-first\n', 'utf8');
+  const stdin = new PassThrough();
+  stdin.isTTY = true;
+  stdin.isRaw = false;
+  stdin.setRawMode = value => { stdin.isRaw = value; };
+  const stdout = new PassThrough();
+  stdout.isTTY = true;
+  stdout.columns = 100;
+  stdout.rows = 30;
+  const pending = runConfig({ targetHome: home, interactive: true, stdin, stdout });
+  // Step 1/4 Hosts -> Enter, Step 2/4 Preset (balanced -> Down -> token-saver) -> Enter (no T3 cache so skips 3/4 & 4/4)
+  for (const key of ['\r', '\x1b[B', '\r']) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+    stdin.write(key);
+  }
+  await pending;
+  const updatedPolicy = read(policyPath);
+  assert.match(updatedPolicy, /- Preset: token-saver/);
+  assert.match(updatedPolicy, /## Project Overrides/);
+  assert.match(updatedPolicy, /- my-repo: preset=quality-first/);
+
+  // T3 provider config/skills linked directly to shared storeSkills must be unlinked when paused via sync
+  const t3Config = path.join(home, '.t3/userdata/providers/antigravity/linked-inst/config');
+  fs.mkdirSync(t3Config, { recursive: true });
+  const t3SkillsLink = path.join(t3Config, 'skills');
+  fs.symlinkSync(path.join(home, storeDir, 'skills'), t3SkillsLink, process.platform === 'win32' ? 'junction' : 'dir');
+  fs.writeFileSync(policyPath, updatedPolicy.replace(/- Hosts: .*/, '- Hosts: none'), 'utf8');
+  const paused = runCli(home, ['sync']);
+  assert.equal(paused.status, 0, paused.stderr);
+  assert.equal(fs.existsSync(t3SkillsLink), false);
+});
+
+test('installed backend CLI executes verify subcommand for owned-file scope and test changes', t => {
+  const home = temporaryHome(t);
+  assert.equal(runCli(home, ['install', '--hosts', 'antigravity']).status, 0);
+  const backendCli = path.join(home, storeDir, 'cli/bin/cli.mjs');
+
+  const repo = path.join(home, 'sample-repo');
+  fs.mkdirSync(repo, { recursive: true });
+  const git = args => {
+    const res = spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
+    assert.equal(res.status, 0, res.stderr);
+  };
+  git(['init']);
+  git(['config', 'user.email', 'test@example.com']);
+  git(['config', 'user.name', 'Test User']);
+  fixture(path.join(repo, 'src/app.mjs'), 'export const x = 1;\n');
+  fixture(path.join(repo, 'tests/app.test.mjs'), 'import assert from "node:assert/strict";\nimport test from "node:test";\ntest("ok", () => { assert.equal(1, 1); });\n');
+  git(['add', '.']);
+  git(['commit', '-m', 'init']);
+
+  // Valid edit within owned files -> PASS (exit 0)
+  fs.writeFileSync(path.join(repo, 'src/app.mjs'), 'export const x = 2;\n', 'utf8');
+  const passRes = spawnSync(process.execPath, [backendCli, 'verify', '--repo', repo, '--base', 'HEAD', '--owned', 'src/app.mjs', '--json'], {
+    cwd: home,
+    encoding: 'utf8',
+    timeout: 10_000,
+  });
+  assert.equal(passRes.status, 0, passRes.stderr);
+  const passJson = JSON.parse(passRes.stdout);
+  assert.equal(passJson.ok, true);
+  assert.deepEqual(passJson.changedFiles, ['src/app.mjs']);
+  assert.deepEqual(passJson.changedTestFiles, []);
+
+  // Out-of-scope edit + deleted test file -> FAIL (exit 1)
+  fs.rmSync(path.join(repo, 'tests/app.test.mjs'));
+  const failRes = spawnSync(process.execPath, [backendCli, 'verify', '--repo', repo, '--base', 'HEAD', '--owned', 'src/app.mjs', '--json'], {
+    cwd: home,
+    encoding: 'utf8',
+    timeout: 10_000,
+  });
+  assert.equal(failRes.status, 1);
+  const failJson = JSON.parse(failRes.stdout);
+  assert.equal(failJson.ok, false);
+  assert.deepEqual(failJson.outOfScope, ['tests/app.test.mjs']);
+  assert.deepEqual(failJson.deletedTestFiles, ['tests/app.test.mjs']);
+  assert.deepEqual(failJson.changedTestFiles, ['tests/app.test.mjs']);
 });

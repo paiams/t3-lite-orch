@@ -29,6 +29,30 @@ export const PRESETS = {
 
 export const DEFAULT_POLICY = { preset: 'balanced', hosts: ['antigravity'], prefer: [], tightQuota: [], avoid: [] }
 
+function projectKey(value) {
+  const path = value.trim().replaceAll('\\', '/')
+  if (!path) throw new Error('Empty project name in override')
+  if (/^(?:[a-z]:)?\/+$/i.test(path)) return path.replace(/\/+$/, '/')
+  return path.replace(/\/+$/, '')
+}
+
+function normalizeProject(entry) {
+  const result = {}
+  for (const [key, value] of Object.entries(entry)) {
+    const normKey = key.trim().toLowerCase()
+    if (normKey === 'preset') {
+      if (typeof value !== 'string' || !Object.hasOwn(PRESETS, value.trim())) throw new Error('Invalid project preset: ' + value)
+      result.preset = value.trim()
+    } else if (['prefer', 'tight-quota', 'tightquota', 'avoid'].includes(normKey)) {
+      const targetKey = normKey === 'tight-quota' || normKey === 'tightquota' ? 'tightQuota' : normKey
+      result[targetKey] = normalizeList([value ?? ''].flat().flatMap(item => item.split(/[|;]/)))
+    } else {
+      throw new Error('Unknown project override key: ' + key)
+    }
+  }
+  return result
+}
+
 export function normalizeList(input) {
   const items = Array.isArray(input) ? input : [input ?? '']
   const list = items.flatMap(item => item.split(',')).map(item => item.trim())
@@ -49,6 +73,10 @@ export function normalizePolicy(input = {}) {
   }
   const presetDefaults = PRESETS[preset]
   const overrides = {}
+  const projects = input?.projects
+  if (projects && [Object.prototype, null].includes(Object.getPrototypeOf(projects)) && Object.keys(projects).length) {
+    overrides.projects = Object.fromEntries(Object.entries(projects).map(([key, entry]) => [projectKey(key), normalizeProject(entry)]))
+  }
   for (const [key, value] of [['scopeGate', scopeGate], ['effortPolicy', effortPolicy], ['reviewPolicy', reviewPolicy]]) {
     const trimmed = typeof value === 'string' ? value.trim() : ''
     if (trimmed && trimmed !== presetDefaults[key]) overrides[key] = trimmed
@@ -64,9 +92,9 @@ export function normalizePolicy(input = {}) {
 }
 
 export function renderPolicyMd(policy) {
-  const { preset, hosts, prefer, tightQuota, avoid, scopeGate, effortPolicy, reviewPolicy } = normalizePolicy(policy)
+  const { preset, hosts, prefer, tightQuota, avoid, scopeGate, effortPolicy, reviewPolicy, projects } = normalizePolicy(policy)
   const presetDefaults = PRESETS[preset]
-  return [
+  const lines = [
     '# Orchestrator Routing Policy',
     '',
     'Edit this policy with `t3-lite-orch config` or in chat.',
@@ -80,10 +108,25 @@ export function renderPolicyMd(policy) {
     `- Tight-Quota: ${tightQuota.join(', ') || 'none'}`,
     `- Avoid: ${avoid.join(', ') || 'none'}`,
     '',
-  ].join('\n')
+  ]
+  if (projects) {
+    lines.push('## Project Overrides', '')
+    for (const name of Object.keys(projects).sort()) {
+      const entry = projects[name]
+      const parts = []
+      for (const key of ['preset', 'prefer', 'tightQuota', 'avoid']) {
+        if (!Object.hasOwn(entry, key)) continue
+        const value = key === 'preset' ? entry[key] : entry[key].join('|') || 'none'
+        parts.push((key === 'tightQuota' ? 'tight-quota' : key) + '=' + value)
+      }
+      lines.push('- ' + name + ': ' + parts.join(', '))
+    }
+    lines.push('')
+  }
+  return lines.join('\n')
 }
 
-export function parsePolicyMd(text) {
+export function parsePolicyMd(text, { requireHosts = false } = {}) {
   const policy = {}
   const fieldMap = {
     preset: 'preset',
@@ -95,10 +138,69 @@ export function parsePolicyMd(text) {
     'tight-quota': 'tightQuota',
     avoid: 'avoid',
   }
+  let inProjects = false
   for (const line of text.split(/\r?\n/)) {
+    if (/^\s*#{1,6}\s/.test(line)) {
+      inProjects = line.trim().toLowerCase() === '## project overrides'
+      continue
+    }
+    if (inProjects) {
+      const match = line.match(/^\s*-\s*(.+):\s+([^:=\s]+\s*=.*)$/)
+        || line.match(/^\s*-\s*(.+?):(?![\\/])\s*(.*?)\s*$/)
+      if (!match) continue
+      const parts = match[2] ? match[2].split(',') : []
+      const fields = parts.map(part => {
+        const trimmed = part.trim()
+        const index = trimmed.indexOf('=')
+        if (index <= 0) throw new Error('Invalid project override: ' + trimmed)
+        return [trimmed.slice(0, index).trim(), trimmed.slice(index + 1).trim()]
+      })
+      policy.projects ??= Object.create(null)
+      policy.projects[match[1].trim()] = Object.fromEntries(fields)
+      continue
+    }
     const match = line.match(/^\s*-\s*(Preset|Scope Gate|Effort Policy|Gate 2 Review|Hosts|Prefer|Tight-Quota|Avoid)\s*:\s*(.*?)\s*$/i)
     if (!match) continue
     policy[fieldMap[match[1].toLowerCase()]] = match[2]
   }
+  if (requireHosts && !policy.hosts?.split(',').some(host => host.trim())) {
+    throw new Error('Sync requires an explicit Hosts field (use none to pause).')
+  }
   return normalizePolicy(policy)
+}
+
+export function resolvePolicyForProject(policy, projectPath, { caseInsensitive = process.platform === 'win32', mainWorktree, canonicalPath } = {}) {
+  const normalized = normalizePolicy(policy)
+  if (!normalized.projects || !projectPath) return normalized
+  const { projects, ...base } = normalized
+  const keys = Object.keys(projects)
+  const pathKeys = keys.filter(key => key.includes('/'))
+  const baseKeys = keys.filter(key => !key.includes('/'))
+  function matchProject(project) {
+    const targetPath = projectKey(project)
+    const basename = targetPath.split('/').at(-1)
+    const allowFold = caseInsensitive || /^[a-z]:\//i.test(targetPath)
+    const lookup = (list, value) => list.find(key => key === value)
+      ?? (allowFold ? list.find(key => key.toLowerCase() === value.toLowerCase()) : undefined)
+    const exact = lookup(pathKeys, targetPath)
+    if (exact !== undefined) return exact
+    const canonical = canonicalPath?.(project)
+    const alias = canonical && pathKeys.find(key => canonicalPath(key) === canonical)
+    return alias ?? lookup(baseKeys, basename)
+      ?? (canonical ? lookup(baseKeys, projectKey(canonical).split('/').at(-1)) : undefined)
+  }
+  const fallbacks = Array.isArray(mainWorktree) ? mainWorktree : mainWorktree ? [mainWorktree] : []
+  let match = matchProject(projectPath)
+  for (const candidate of fallbacks) {
+    if (match !== undefined) break
+    match = matchProject(candidate)
+  }
+  if (match === undefined) return base
+  const entry = projects[match]
+  if (entry.preset) {
+    delete base.scopeGate
+    delete base.effortPolicy
+    delete base.reviewPolicy
+  }
+  return normalizePolicy({ ...base, ...entry })
 }

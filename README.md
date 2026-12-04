@@ -40,6 +40,8 @@ In an interactive terminal, the installer launches a **zero-dependency arrow-key
 All routing preferences live in a single file: `~/.t3-lite-orch/cache/policy.md`.
 
 - **Right in T3 Code chat**: just say *"Switch policy to `token-saver`"*, *"Disable orchestration on Codex only"*, or *"Pause orchestration (`Hosts: none`)"* — the agent updates `policy.md` in place.
+- After a host change, the agent runs `sync` to attach or remove harness markers and skills. Ask for an orchestrator status or model scorecard to see current policy, tiers and recent outcomes.
+- Keep per-project settings under `## Project Overrides` in the same policy (e.g. `- my-repo: preset=quality-first, prefer=codex/*|antigravity/gemini-*`). A linked Git worktree uses the main checkout's policy unless its own path or name has an override. Inspect the effective policy with `config --show --repo <path>`.
 - **Via CLI (arrow-key wizard or flags)**:
   ```sh
   node bin/cli.mjs config                                              # arrow-key re-configuration
@@ -52,6 +54,8 @@ All routing preferences live in a single file: `~/.t3-lite-orch/cache/policy.md`
 <br>
 
 ## What you get
+
+- Simple subtasks can use a native subagent with the same provider and settings. Use `delegate_task` for model or option selection, cross-provider runs, worktrees, background parallelism and independent review.
 
 - **Future-proof shared brain across harnesses.**<br>
   Skills, `policy.md`, `models.md`, and `outcomes.md` live in one harness-neutral store (`~/.t3-lite-orch/`).<br>
@@ -66,7 +70,7 @@ All routing preferences live in a single file: `~/.t3-lite-orch/cache/policy.md`
   Combine with `Prefer` / `Tight-Quota` / `Avoid` patterns picked straight from your T3 Code model list.
 
 - **Root-cause debugging, targeted Red-Green & Gates 1–3.**<br>
-  Bug fixes require minimal reproduction and call-path tracing; two consecutive failed patches stop and rethink assumptions.<br>
+  The `ROLE: debug` brief requires a minimal reproducer, a call trace and one hypothesis at a time. Two failed hypotheses return `BLOCKED`.<br>
   Worker reports are never trusted blindly: the orchestrator checks `git diff` file ownership, scans test diffs for weakened/skipped assertions, runs tests directly (`exit 0`), and dispatches a fresh-context `T2` reviewer (preferring a different model family when available).
 
 - **Non-destructive & 100% offline.**<br>
@@ -85,12 +89,18 @@ All routing preferences live in a single file: `~/.t3-lite-orch/cache/policy.md`
 node bin/cli.mjs install [options]     # install shared store, policy & harness entrypoints
 node bin/cli.mjs config [options]      # update policy/hosts via arrow-key UI or flags
 node bin/cli.mjs doctor                # verify store, policy, host markers, skills & T3 discovery
+node "$HOME/.t3-lite-orch/cli/bin/cli.mjs" sync  # apply Hosts from policy.md (POSIX & PowerShell)
+node "$HOME/.t3-lite-orch/cli/bin/cli.mjs" verify --repo <root> --base <base> --owned <csv> [--json]
 node bin/cli.mjs uninstall [--force]   # remove host markers & skills (--force removes ~/.t3-lite-orch cache too)
 ```
 
 ### Options
 | Option | Behavior |
 |---|---|
+| `--repo <root>` | Repository to verify (or resolve effective policy with `config --show`) |
+| `--base <ref>` | Git revision to compare against |
+| `--owned <csv>` | Comma-separated owned paths |
+| `--json` | Print verification results as JSON |
 | `--preset <name>` | `balanced` \| `token-saver` \| `quality-first` |
 | `--hosts <csv>` | Comma-separated host harnesses: `antigravity,claude,codex` |
 | `--prefer <csv>` | Preferred models/providers (e.g. `codex/*`) |
@@ -111,6 +121,7 @@ node bin/cli.mjs uninstall [--force]   # remove host markers & skills (--force r
 <summary><b>Installed layout & safety guarantees</b></summary>
 
 ### Installed files
+- `~/.t3-lite-orch/cli/` — self-contained agent backend (`sync`, `config --show --repo`, `verify`). Gate 1 `verify` deterministically checks owned-file scope across commits, the index, and local changes, fails on deleted test files, and lists changed test files so the main agent reviews their `git diff` directly.
 - `~/.t3-lite-orch/skills/t3-autonomous-orchestrator/` — single source of truth (`SKILL.md`, `references/routing-guide.md`, `references/brief-templates.md`)
 - `~/.t3-lite-orch/cache/` — `policy.md`, `models.md` (30-day TTL), `outcomes.md` (≤ 40 rows)
 - Selected host entrypoints (non-destructive marker block + per-skill link/copy, never overwriting unrelated local skills):

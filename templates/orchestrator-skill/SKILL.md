@@ -20,7 +20,9 @@ The main orchestrator autonomously handles decomposition, direct-vs-delegate dec
 - On receiving `[DELEGATED WORKER]` / `ROLE:`, stop orchestrating immediately and execute only the assigned task directly.
 - Never introduce extra MCP servers, background daemons, or repo-polluting state directories (`.t3/`, etc.). Preserve project `AGENTS.md`.
 - Handle simple tasks and tiny review fixes (1–2 lines) directly on the main agent, following the `Scope Gate` in `policy.md`.
-- **Live Policy Edits in Chat**: If the user asks to enable/disable host harnesses (`Hosts: antigravity, claude, codex` or `Hosts: none` to pause), switch presets (`balanced`, `token-saver`, `quality-first`), or adjust `Prefer` / `Tight-Quota` / `Avoid`, edit `~/.t3-lite-orch/cache/policy.md` directly (preserving its field format) and confirm. If the current host harness is not listed under `Hosts`, skip orchestration and execute directly.
+- **Live Policy Edits in Chat**: If the user asks to enable/disable host harnesses (`Hosts: antigravity, claude, codex` or `Hosts: none` to pause), switch presets (`balanced`, `token-saver`, `quality-first`), or adjust `Prefer` / `Tight-Quota` / `Avoid`, edit `~/.t3-lite-orch/cache/policy.md` directly (preserving its field format) and run `node "$HOME/.t3-lite-orch/cli/bin/cli.mjs" sync` after host changes if installed (use `$HOME` so it expands on both POSIX shells and PowerShell). Confirm the sync result. Apply matching `## Project Overrides` entries (`- <path-or-name>: preset=..., prefer=a|b, tight-quota=..., avoid=...`) from that policy without adding repo files. If the current host harness is not listed under `Hosts`, skip orchestration and execute directly.
+- For simple same-provider subtasks with inherited settings, use a native subagent (`Agent` / `spawn_agent` / `invoke_subagent`).
+- For chat status or a model scorecard, read `policy.md`, `models.md`, and `outcomes.md` from the shared cache. Summarize active policy, model tiers and recent recorded outcomes in a short table.
 - Use `delegate_task` for multi-model/cross-provider runs, explicit model/option selection, `isolation: "worktree"`, background parallelism, and independent review (use `t3_thread_launch`/`create_threads` only when the user explicitly asks for new top-level threads).
 
 ---
@@ -28,7 +30,7 @@ The main orchestrator autonomously handles decomposition, direct-vs-delegate dec
 ## Step 0. First-Turn Parallel Load & Model Evaluation
 On the first turn of an orchestrated task, invoke these calls in parallel:
 1. `orchestrator_capabilities` (keep all active providers/models with `canRunChildTask: true` and `constraints: []`)
-2. `read_file`: `~/.t3-lite-orch/cache/policy.md`
+2. `read_file`: `~/.t3-lite-orch/cache/policy.md`. When it contains project overrides, resolve them before routing with `node "$HOME/.t3-lite-orch/cli/bin/cli.mjs" config --show --repo <checkout-root>`. If the CLI is unavailable, use the lookup order in the routing guide.
 3. `read_file`: `~/.t3-lite-orch/cache/models.md`
 4. `read_file`: `~/.t3-lite-orch/cache/outcomes.md`
 5. `read_file`: `references/brief-templates.md`
@@ -66,6 +68,7 @@ Reconcile active models with cache:
 - Launch independent delegations together in one turn (`mode: "async"`, unique `clientRequestId`), then end your turn without polling (`task_status`/`sleep`). After completion wakes you, read `task_status` to record `executedModel` and results.
 
 ## Step 5. Failure Triage & Fresh-Context Recovery (Max 3 Attempts per Unit)
+- For a delegated investigation, use the `ROLE: debug` brief in [brief-templates.md](./references/brief-templates.md). Check the project's effective routing policy with `node "$HOME/.t3-lite-orch/cli/bin/cli.mjs" config --show --repo <root>`.
 - **Root-Cause First (bugs/incidents)**: Never patch code without minimal reproduction → call/data-flow tracing → single-hypothesis verification. If two consecutive fix attempts for the same bug fail, halt patching and re-evaluate assumptions/architecture.
 1. **Early `BLOCKED`**: Ambiguous spec, out-of-scope dependency, or destructive boundary → adjust spec/scope (ask user if needed) and launch a fresh `delegate_task`.
 2. **Spec failure**: Missing/unclear brief → tighten brief and retry at same tier with a fresh `delegate_task`.
@@ -80,8 +83,8 @@ Rules:
 ## Step 6. 3-Stage Evidence-Based Verification
 1. **Gate 1 — Mechanical Verification (Main Agent Directly; Physical Defense of Soft Guards)**
    - **Targeted Red-Green**: For bug fixes, auth/security, parsers, and config-merge logic, verify a failing regression test (Red) before confirming it passes after the fix (Green); avoid forcing blanket TDD on UI/prototypes.
-   - **Owned-File Scope Check**: Compare `git diff --name-only <base>..<branch>` (or `git status --porcelain`) against `FILES YOU OWN`. Revert or exclude out-of-scope edits.
-   - **Test-Tampering Check**: Inspect `git diff` on test paths (`*test*`, `*spec*`, `tests/`) for deleted/weakened assertions, `skip`/`xfail`, or hardcoded bypasses.
+   - Run `node "$HOME/.t3-lite-orch/cli/bin/cli.mjs" verify --repo <root> --base <base> --owned <csv>` in the worker checkout to check owned-file scope across commits, index, and working tree, block deleted test files, and list changed test files. Resolve out-of-scope edits before integration. Without the CLI, compare `git diff --name-only <base> HEAD` and `git status --porcelain --untracked-files=all` against `FILES YOU OWN`.
+   - For every file in `changedTestFiles`, inspect `git diff` directly on the main agent (and/or Gate 2 review) to verify no skipped/focused markers, weakened assertions, or hardcoded bypasses were introduced.
    - Merge worktree branches sequentially (resolve conflicts semantically), then run tests/lint/build directly on the main agent to confirm `exit 0` → mark matching `C1..Cn` as `PASS`.
 2. **Gate 2 — Independent Review (Triggered per `Gate 2 Review` in `policy.md`)**
    - Launch a fresh `role: "review"` on a **T2 flagship model (Fresh Context)** distinct from the implementation run (read-only, `file:line` evidence + `SHIP | FIX-FIRST`).
