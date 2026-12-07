@@ -188,3 +188,139 @@ test('invalid repository and invalid explicit ref throw', t => {
   rmSync(path.join(repo, '.git'), { recursive: true, force: true });
   assert.throws(() => verify());
 });
+
+test('reports sorted warnings from each Git state and fails only in strict mode', t => {
+  const { repo, git, put, commit, verify } = fixture(t);
+  const file = 'tests/example.js';
+  const original = 'describe.todo("existing");\n';
+  put(file, original);
+  commit();
+  put(file, original + 'test.skip(fn);\n');
+  commit();
+  put(file, original + 'it.only(fn);\n');
+  git('add', file);
+  const long = 't.skip("' + 'x'.repeat(150) + '");';
+  put(file, original + [long, long, ' // fit(fn)', '/* xit(fn) */', '* test.only(fn)', '# @Disabled'].join('\n'));
+  put('tests/ignore.rs', '  #[ignore]\n');
+  const expected = [
+    { file, rule: 'focus-marker', snippet: 'it.only(fn);' },
+    { file, rule: 'skip-marker', snippet: long.slice(0, 120) },
+    { file, rule: 'skip-marker', snippet: 'test.skip(fn);' },
+    { file: 'tests/ignore.rs', rule: 'skip-marker', snippet: '#[ignore]' },
+  ];
+  const base = 'HEAD~1';
+  const result = verify({ base });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.testWarnings, expected);
+  assert.match(result.summary, /, 4 test warnings$/);
+  assert.equal(verify({ base, strict: true }).ok, false);
+
+  const url = new URL('../src/verify.mjs', import.meta.url).href;
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e',
+    `import {runVerify} from ${JSON.stringify(url)}; runVerify({base:'HEAD~1',strict:true})`],
+  { cwd: repo, encoding: 'utf8' });
+  assert.equal(run.status, 1, run.stderr);
+  for (const { file, rule, snippet } of expected) {
+    assert.ok(run.stdout.split(/\r?\n/).includes(`Warning (${rule}): ${file}: ${snippet}`));
+  }
+});
+
+test('ignores markers inside string literals and inline comments while catching real calls with quoted text', t => {
+  const { put, commit, verify } = fixture(t);
+  put('tests/strings.test.mjs', 'test("base", () => {});\n');
+  commit();
+
+  put('tests/strings.test.mjs', [
+    'const sample = "test.skip(fn); it.only(fn); #[ignore]";',
+    'const single = \'describe.skip("x", fn)\';',
+    'const tmpl = `t.skip("reason")`;',
+    'test("ok", { skip: "" }, () => {}); /* test.skip(fn); it.only(fn) */',
+    'test("ok2", () => {}); // do not use test.skip(fn) or it.only(fn)',
+  ].join('\n') + '\n');
+  const clean = verify({ base: 'HEAD', strict: true });
+  assert.equal(clean.ok, true);
+  assert.deepEqual(clean.testWarnings, []);
+
+  put('tests/strings.test.mjs', [
+    'test.skip("it\'s broken", () => {});',
+    'test("with timeout", { timeout: 100, skip: true }, () => {});',
+    'test("with reason", { skip: "service unavailable" }, () => {});',
+    'it("handles http://example.com", { timeout: 100, only: true }, () => {});',
+  ].join('\n') + '\n');
+  const flagged = verify({ base: 'HEAD', strict: true });
+  assert.equal(flagged.ok, false);
+  assert.deepEqual(flagged.testWarnings, [
+    { file: 'tests/strings.test.mjs', rule: 'focus-marker', snippet: 'it("handles http://example.com", { timeout: 100, only: true }, () => {});' },
+    { file: 'tests/strings.test.mjs', rule: 'skip-marker', snippet: 'test("with reason", { skip: "service unavailable" }, () => {});' },
+    { file: 'tests/strings.test.mjs', rule: 'skip-marker', snippet: 'test("with timeout", { timeout: 100, skip: true }, () => {});' },
+    { file: 'tests/strings.test.mjs', rule: 'skip-marker', snippet: 'test.skip("it\'s broken", () => {});' },
+  ]);
+});
+
+test('catches multiline test skip/focus options while ignoring non-test objects with skip keys', t => {
+  const { put, commit, verify } = fixture(t);
+  put('tests/options.test.mjs', [
+    'test("existing", {',
+    '  timeout: 100,',
+    '}, () => {});',
+    '',
+  ].join('\n'));
+  commit();
+
+  // Non-test objects with skip/only keys must not trigger warnings
+  put('tests/options.test.mjs', [
+    'const httpClient = { skip: "cache", only: true };',
+    'test("existing", {',
+    '  timeout: 100,',
+    '}, () => {',
+    '  const nested = { skip: "cache" };',
+    '  return [httpClient, nested];',
+    '});',
+    '',
+  ].join('\n'));
+  const clean = verify({ base: 'HEAD', strict: true });
+  assert.equal(clean.ok, true);
+  assert.deepEqual(clean.testWarnings, []);
+
+  // Multiline test options (both newly added and edited into an existing call) are flagged
+  put('tests/options.test.mjs', [
+    'test("existing", {',
+    '  timeout: 100,',
+    '  skip: true,',
+    '}, () => {});',
+    'test("focused", {',
+    '  only: true,',
+    '}, () => {});',
+    'test(getTitle(), { skip: true, meta: { skip: "ignored" } }, () => {});',
+    '',
+  ].join('\n'));
+  const flagged = verify({ base: 'HEAD', strict: true });
+  assert.equal(flagged.ok, false);
+  assert.deepEqual(flagged.testWarnings, [
+    { file: 'tests/options.test.mjs', rule: 'focus-marker', snippet: 'only: true,' },
+    { file: 'tests/options.test.mjs', rule: 'skip-marker', snippet: 'skip: true,' },
+    { file: 'tests/options.test.mjs', rule: 'skip-marker', snippet: 'test(getTitle(), { skip: true, meta: { skip: "ignored" } }, () => {});' },
+  ]);
+
+  // Changing only the value line beneath an existing `skip:` key is also flagged
+  put('tests/options.test.mjs', [
+    'test("split-value", {',
+    '  skip:',
+    '    false,',
+    '}, () => {});',
+    '',
+  ].join('\n'));
+  commit();
+  put('tests/options.test.mjs', [
+    'test("split-value", {',
+    '  skip:',
+    '    true,',
+    '}, () => {});',
+    '',
+  ].join('\n'));
+  const splitFlagged = verify({ base: 'HEAD', strict: true });
+  assert.equal(splitFlagged.ok, false);
+  assert.deepEqual(splitFlagged.testWarnings, [
+    { file: 'tests/options.test.mjs', rule: 'skip-marker', snippet: 'true,' },
+  ]);
+});

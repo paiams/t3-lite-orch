@@ -20,6 +20,12 @@ export function upsertMarkerBlock(text, block, start, end) {
   return { content, action: !old ? 'created' : content === text ? 'unchanged' : 'updated' };
 }
 
+export function extractMarkerBlock(text, start, end) {
+  text ??= '';
+  const old = range(text, start, end);
+  return old ? text.slice(old[0], old[1]) : null;
+}
+
 export function removeMarkerBlock(text, start, end) {
   text ??= '';
   const old = range(text, start, end);

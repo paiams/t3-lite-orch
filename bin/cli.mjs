@@ -15,13 +15,15 @@ const usage = [
   '  --prefer LIST               Comma-separated preferred models/providers (e.g. codex/*)',
   '  --tight-quota LIST          Comma-separated tight-quota models/providers',
   '  --avoid LIST                Comma-separated models/providers to exclude',
-  '  --repo PATH                 Git repository root (with verify, or config --show)',
+  '  --repo PATH                 Git repository path (verify, config) or project name (config)',
   '  --base REF                  Base Git revision to compare against (with verify)',
   '  --owned LIST                Comma-separated owned paths/globs (with verify)',
   '  --json                      Print structured JSON output (with verify)',
+  '  --strict                    Fail on test warnings (with verify)',
   '  --interactive               Force interactive arrow-key wizard',
   '  --yes, -y                   Skip interactive prompts and use defaults/flags',
   '  --show                      Show current policy (with config)',
+  '  --unset                     Remove project override (with config --repo)',
   '  --dry-run                   Preview changes without modifying files',
   '  --force                     Overwrite caches on install / remove caches on uninstall',
   '  --skip-t3-sync              Skip syncing T3 Antigravity runtime skill directories',
@@ -41,7 +43,7 @@ try {
   };
   if (!Object.hasOwn(commands, cmd)) throw new UsageError('Unknown command ' + cmd);
 
-  const boolFlags = ['dry-run', 'force', 'skip-t3-sync', 'interactive', 'show', 'json'];
+  const boolFlags = ['dry-run', 'force', 'skip-t3-sync', 'interactive', 'show', 'json', 'unset', 'strict'];
   const stringFlags = ['target-home', 'preset', 'hosts', 'prefer', 'tight-quota', 'avoid', 'repo', 'base', 'owned'];
   const { values } = parseArgs({
     args,
@@ -59,18 +61,33 @@ try {
     const common = ['target-home', 'skip-t3-sync'];
     const writes = [...common, 'dry-run'];
     const configure = [...writes, 'preset', 'hosts', 'prefer', 'tight-quota', 'avoid', 'interactive', 'yes'];
+    const projectOverrideFields = ['preset', 'prefer', 'tight-quota', 'avoid'];
+    const configAllowed = values.show
+      ? ['target-home', 'show', 'repo']
+      : values.repo !== undefined
+        ? ['target-home', 'dry-run', 'repo', ...projectOverrideFields, 'unset']
+        : configure;
     const allowed = {
       install: [...configure, 'force'],
-      config: values.show ? ['target-home', 'show', 'repo'] : configure,
+      config: configAllowed,
       sync: writes,
-      verify: ['repo', 'base', 'owned', 'json'],
+      verify: ['repo', 'base', 'owned', 'json', 'strict'],
       doctor: common,
       uninstall: [...writes, 'force'],
     };
     for (const flag of Object.keys(values)) {
       if (!allowed[cmd].includes(flag)) throw new UsageError(`Unsupported option --${flag} for ${cmd}`);
     }
-    if (values.repo === '') throw new UsageError('Expected a repository path');
+    if (values.repo !== undefined && !values.repo.trim()) throw new UsageError('Expected a repository path');
+    if (cmd === 'config' && !values.show && values.repo !== undefined) {
+      const hasOverrideField = projectOverrideFields.some(k => values[k] !== undefined);
+      if (values.unset && hasOverrideField) {
+        throw new UsageError('Cannot combine --unset with project override fields');
+      }
+      if (!values.unset && !hasOverrideField) {
+        throw new UsageError('Specify --show, --unset, or at least one project override option (--preset, --prefer, --tight-quota, --avoid) with --repo');
+      }
+    }
     if (values.preset !== undefined && !Object.hasOwn(PRESETS, values.preset)) {
       throw new UsageError(`Invalid policy preset: ${values.preset}`);
     }

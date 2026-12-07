@@ -27,7 +27,7 @@ In `~/.t3-lite-orch/cache/policy.md`, put repository-specific settings under `##
 - my-auth-repo: preset=quality-first, prefer=codex/*|antigravity/gemini-*
 - C:/work/sandbox: preset=token-saver, tight-quota=antigravity/claude-*, avoid=provider/light-model
 ```
-Supported keys are `preset`, `prefer`, `tight-quota`, and `avoid` (join multiple patterns with `|`). Match the checkout by exact path, then basename. If neither matches a linked worktree, repeat the lookup for its main checkout. An explicit project `preset` resets global preset-level custom rules before explicit project fields apply. Inspect the effective policy with `node "$HOME/.t3-lite-orch/cli/bin/cli.mjs" config --show --repo <path>`.
+Supported keys are `preset`, `prefer`, `tight-quota`, and `avoid` (join multiple patterns with `|`). Manage overrides via `node "$HOME/.t3-lite-orch/cli/bin/cli.mjs" config --repo <path-or-name> [--preset ... --prefer ... --tight-quota ... --avoid ... | --unset]`. Match the checkout by exact path, then basename. If neither matches a linked worktree, repeat the lookup for its main checkout. An explicit project `preset` resets global preset-level custom rules before explicit project fields apply. Inspect the effective policy with `node "$HOME/.t3-lite-orch/cli/bin/cli.mjs" config --show --repo <path>`.
 
 ## 2. Capability Tiers & Effort Heuristics
 

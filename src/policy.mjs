@@ -31,7 +31,13 @@ export const PRESETS = {
 
 export const DEFAULT_POLICY = { preset: 'balanced', hosts: ['antigravity'], prefer: [], tightQuota: [], avoid: [] }
 
-function projectKey(value) {
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && [Object.prototype, null].includes(Object.getPrototypeOf(value))
+}
+
+export function projectKey(value) {
+  if (typeof value !== 'string') throw new Error('Empty project name in override')
+  if (/[\r\n]/.test(value)) throw new Error('Invalid project name in override: newlines are not allowed')
   const path = value.trim().replaceAll('\\', '/')
   if (!path) throw new Error('Empty project name in override')
   if (/^(?:[a-z]:)?\/+$/i.test(path)) return path.replace(/\/+$/, '/')
@@ -39,6 +45,7 @@ function projectKey(value) {
 }
 
 function normalizeProject(entry) {
+  if (!isPlainObject(entry)) throw new Error('Invalid project override entry')
   const result = {}
   for (const [key, value] of Object.entries(entry)) {
     const normKey = key.trim().toLowerCase()
@@ -46,8 +53,11 @@ function normalizeProject(entry) {
       if (typeof value !== 'string' || !Object.hasOwn(PRESETS, value.trim())) throw new Error('Invalid project preset: ' + value)
       result.preset = value.trim()
     } else if (['prefer', 'tight-quota', 'tightquota', 'avoid'].includes(normKey)) {
+      if (typeof value !== 'string' && (!Array.isArray(value) || !value.every(item => typeof item === 'string'))) {
+        throw new Error('Invalid project override value for ' + key)
+      }
       const targetKey = normKey === 'tight-quota' || normKey === 'tightquota' ? 'tightQuota' : normKey
-      result[targetKey] = normalizeList([value ?? ''].flat().flatMap(item => item.split(/[|;]/)))
+      result[targetKey] = normalizeList([value].flat().flatMap(item => item.split(/[|;]/)))
     } else {
       throw new Error('Unknown project override key: ' + key)
     }
@@ -57,7 +67,7 @@ function normalizeProject(entry) {
 
 export function normalizeList(input) {
   const items = Array.isArray(input) ? input : [input ?? '']
-  const list = items.flatMap(item => item.split(',')).map(item => item.trim())
+  const list = items.flatMap(item => item.split(/[,\r\n]/)).map(item => item.trim())
   return [...new Set(list.filter(item => item && !/^(?:none|\(none\))$/i.test(item)))]
 }
 
@@ -81,7 +91,7 @@ export function normalizePolicy(input = {}) {
   const presetDefaults = PRESETS[preset]
   const overrides = {}
   const projects = input?.projects
-  if (projects && [Object.prototype, null].includes(Object.getPrototypeOf(projects)) && Object.keys(projects).length) {
+  if (isPlainObject(projects) && Object.keys(projects).length) {
     overrides.projects = Object.fromEntries(Object.entries(projects).map(([key, entry]) => [projectKey(key), normalizeProject(entry)]))
   }
   for (const [key, value] of [['scopeGate', scopeGate], ['effortPolicy', effortPolicy], ['reviewPolicy', reviewPolicy]]) {
@@ -96,6 +106,22 @@ export function normalizePolicy(input = {}) {
     avoid: normalizeList(avoid),
     ...overrides,
   }
+}
+
+function renderProjectOverridesLines(projects) {
+  if (!projects) return []
+  const lines = ['## Project Overrides', '']
+  for (const name of Object.keys(projects).sort()) {
+    const entry = projects[name]
+    const parts = []
+    for (const key of ['preset', 'prefer', 'tightQuota', 'avoid']) {
+      if (!Object.hasOwn(entry, key)) continue
+      const value = key === 'preset' ? entry[key] : entry[key].join('|') || 'none'
+      parts.push((key === 'tightQuota' ? 'tight-quota' : key) + '=' + value)
+    }
+    lines.push('- ' + name + ': ' + parts.join(', '))
+  }
+  return lines
 }
 
 export function renderPolicyMd(policy) {
@@ -116,21 +142,86 @@ export function renderPolicyMd(policy) {
     `- Avoid: ${avoid.join(', ') || 'none'}`,
     '',
   ]
-  if (projects) {
-    lines.push('## Project Overrides', '')
-    for (const name of Object.keys(projects).sort()) {
-      const entry = projects[name]
-      const parts = []
-      for (const key of ['preset', 'prefer', 'tightQuota', 'avoid']) {
-        if (!Object.hasOwn(entry, key)) continue
-        const value = key === 'preset' ? entry[key] : entry[key].join('|') || 'none'
-        parts.push((key === 'tightQuota' ? 'tight-quota' : key) + '=' + value)
-      }
-      lines.push('- ' + name + ': ' + parts.join(', '))
-    }
-    lines.push('')
+  const projectLines = renderProjectOverridesLines(projects)
+  if (projectLines.length) {
+    lines.push(...projectLines, '')
   }
   return lines.join('\n')
+}
+
+const projectOverridesHeading = /^\s*##\s+project overrides\s*$/i
+const projectOverrideBullet = /^\s*-\s*(.+):\s+([^:=\s]+\s*=.*)$|^\s*-\s*(.+?):(?![\\/])\s*(.*?)\s*$/
+
+export function updatePolicyProjectOverridesMd(rawText, policy) {
+  const normalized = normalizePolicy(policy)
+  if (!rawText) return renderPolicyMd(normalized)
+  const eol = rawText.includes('\r\n') ? '\r\n' : '\n'
+  const lines = rawText.replace(/\r\n/g, '\n').split('\n')
+  if (lines.at(-1) === '') lines.pop()
+
+  const sections = []
+  for (let i = 0; i < lines.length; i++) {
+    if (projectOverridesHeading.test(lines[i])) {
+      let end = lines.length
+      for (let j = i + 1; j < lines.length; j++) {
+        if (/^\s*#{1,6}\s/.test(lines[j])) {
+          end = j
+          break
+        }
+      }
+      sections.push([i, end])
+      i = end - 1
+    }
+  }
+
+  const projectLines = renderProjectOverridesLines(normalized.projects)
+  let nextLines
+  if (sections.length > 0) {
+    const preservedNotes = []
+    for (const [start, end] of sections) {
+      const sectionNotes = []
+      for (let i = start + 1; i < end; i++) {
+        const line = lines[i]
+        if (projectOverrideBullet.test(line)) continue
+        if (!line.trim()) {
+          if (sectionNotes.length && sectionNotes.at(-1) !== '') sectionNotes.push('')
+        } else {
+          sectionNotes.push(line)
+        }
+      }
+      while (sectionNotes.length && sectionNotes.at(-1) === '') sectionNotes.pop()
+      if (sectionNotes.length) {
+        if (preservedNotes.length) preservedNotes.push('')
+        preservedNotes.push(...sectionNotes)
+      }
+    }
+    const replacement = projectLines.length
+      ? [...projectLines, ...(preservedNotes.length ? ['', ...preservedNotes] : [])]
+      : preservedNotes
+    const chunks = []
+    let cursor = 0
+    sections.forEach(([start, end], idx) => {
+      const before = lines.slice(cursor, start)
+      while (before.length && before[0] === '') before.shift()
+      while (before.length && before.at(-1) === '') before.pop()
+      if (before.length) chunks.push(before.join('\n'))
+      if (idx === 0 && replacement.length) chunks.push(replacement.join('\n'))
+      cursor = end
+    })
+    const tail = lines.slice(cursor)
+    while (tail.length && tail[0] === '') tail.shift()
+    while (tail.length && tail.at(-1) === '') tail.pop()
+    if (tail.length) chunks.push(tail.join('\n'))
+    nextLines = chunks.join('\n\n')
+  } else {
+    while (lines.length && lines.at(-1) === '') lines.pop()
+    if (projectLines.length) {
+      nextLines = (lines.length ? lines.join('\n') + '\n\n' : '') + projectLines.join('\n')
+    } else {
+      nextLines = lines.join('\n')
+    }
+  }
+  return (nextLines ? nextLines + '\n' : '').replace(/\n/g, eol)
 }
 
 export function parsePolicyMd(text, { requireHosts = false } = {}) {
@@ -148,7 +239,7 @@ export function parsePolicyMd(text, { requireHosts = false } = {}) {
   let inProjects = false
   for (const line of text.split(/\r?\n/)) {
     if (/^\s*#{1,6}\s/.test(line)) {
-      inProjects = line.trim().toLowerCase() === '## project overrides'
+      inProjects = projectOverridesHeading.test(line)
       continue
     }
     if (inProjects) {
@@ -210,4 +301,66 @@ export function resolvePolicyForProject(policy, projectPath, { caseInsensitive =
     delete base.reviewPolicy
   }
   return normalizePolicy({ ...base, ...entry })
+}
+
+function resolveCanonicalKey(canonicalPath, targetKey, rawKey) {
+  const direct = canonicalPath(targetKey)
+  const resolved = direct === undefined && typeof rawKey === 'string' && rawKey !== targetKey ? canonicalPath(rawKey) : direct
+  return typeof resolved === 'string' && resolved.trim() ? projectKey(resolved) : resolved
+}
+
+function findProjectOverrideKey(projects, targetKey, rawKey, { caseInsensitive = process.platform === 'win32', canonicalPath } = {}) {
+  if (!projects) return null
+  const isPathKey = targetKey.includes('/')
+  const candidates = Object.keys(projects).filter(existingKey => existingKey.includes('/') === isPathKey)
+  const exact = candidates.find(existingKey => existingKey === targetKey)
+  if (exact !== undefined) return exact
+  const allowFold = caseInsensitive || /^[a-z]:\//i.test(targetKey)
+  if (allowFold) {
+    const lower = targetKey.toLowerCase()
+    const folded = candidates.find(existingKey => existingKey.toLowerCase() === lower)
+    if (folded !== undefined) return folded
+  }
+  if (isPathKey && typeof canonicalPath === 'function') {
+    const canonical = resolveCanonicalKey(canonicalPath, targetKey, rawKey)
+    if (canonical) {
+      const alias = candidates.find(existingKey => resolveCanonicalKey(canonicalPath, existingKey) === canonical)
+      if (alias !== undefined) return alias
+    }
+  }
+  return null
+}
+
+export function setProjectOverride(policy, key, patch, { caseInsensitive = process.platform === 'win32', canonicalPath } = {}) {
+  const normalized = normalizePolicy(policy)
+  const targetKey = projectKey(key)
+  if (!isPlainObject(patch) || Object.keys(patch).length === 0) {
+    throw new Error('Project override patch must be a non-empty plain object')
+  }
+  const normalizedPatch = normalizeProject(patch)
+  const matchedKey = findProjectOverrideKey(normalized.projects, targetKey, key, { caseInsensitive, canonicalPath })
+  const entryKey = matchedKey ?? targetKey
+  const nextProjects = {
+    ...normalized.projects,
+    [entryKey]: {
+      ...normalized.projects?.[entryKey],
+      ...normalizedPatch,
+    },
+  }
+  return normalizePolicy({ ...normalized, projects: nextProjects })
+}
+
+export function removeProjectOverride(policy, key, { caseInsensitive = process.platform === 'win32', canonicalPath } = {}) {
+  const normalized = normalizePolicy(policy)
+  const targetKey = projectKey(key)
+  const matchedKey = findProjectOverrideKey(normalized.projects, targetKey, key, { caseInsensitive, canonicalPath })
+  if (matchedKey === null) {
+    return { policy: normalized, removed: false, matchedKey: null }
+  }
+  const { [matchedKey]: _, ...remainingProjects } = normalized.projects
+  const { projects: _projects, ...basePolicy } = normalized
+  const nextPolicy = Object.keys(remainingProjects).length > 0
+    ? normalizePolicy({ ...basePolicy, projects: remainingProjects })
+    : normalizePolicy(basePolicy)
+  return { policy: nextPolicy, removed: true, matchedKey }
 }
