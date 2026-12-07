@@ -4,8 +4,28 @@
   "description": "Portable zero-dependency installer for the T3 Code Autonomous Master Orchestrator.",
   "type": "module",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/paiams/t3-lite-orch.git"
+  },
+  "homepage": "https://github.com/paiams/t3-lite-orch#readme",
+  "bugs": {
+    "url": "https://github.com/paiams/t3-lite-orch/issues"
+  },
+  "keywords": [
+    "t3-code",
+    "orchestrator",
+    "multi-agent",
+    "codex",
+    "claude-code",
+    "gemini",
+    "antigravity"
+  ],
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=22.0.0"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "files": [
     "bin/",

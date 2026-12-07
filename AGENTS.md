@@ -20,6 +20,6 @@
 
 - 변경 범위와 `git diff --check` 결과를 확인한다. CLI와 설치 동작 변경은 `npm test`로 검증한다. 문서만 수정했으면 내용, 경로, 링크를 확인한다.
 - 워커 변경은 해당 worktree에서 `node bin/cli.mjs verify --repo . --base <시작-커밋> --owned <담당-경로-CSV>`로 확인하고, 변경된 테스트의 diff도 직접 검토한다.
-- PR의 CI는 Windows·macOS·Linux에서 Node 20과 22로 `npm test`를 실행한다. 로컬 테스트와 GitHub CI 결과는 각각 확인한 범위대로 기록한다.
+- PR의 CI는 Windows·macOS·Linux에서 Node 22와 24로 `npm test`를 실행한다. 로컬 테스트와 GitHub CI 결과는 각각 확인한 범위대로 기록한다.
 
 참고 [Oh My Hermes 브랜치 규칙](https://github.com/rlaope/oh-my-hermes/blob/main/AGENTS.md#git-and-commits) · [PR 단위](https://github.com/rlaope/oh-my-hermes/blob/main/AGENTS.md#delivery-grain)
