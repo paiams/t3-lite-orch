@@ -39,7 +39,7 @@
     "LICENSE"
   ],
   "bin": {
-    "t3-lite-orch": "./bin/cli.mjs"
+    "t3-lite-orch": "bin/cli.mjs"
   },
   "scripts": {
     "install:kit": "node ./bin/cli.mjs install",
