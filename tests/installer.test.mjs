@@ -1179,4 +1179,25 @@ test('doctor reports Drift check: OK on clean install and diagnoses CLI, store s
   const afterSyncDoc = runCli(home, ['doctor']);
   assert.equal(afterSyncDoc.status, 0);
   assert.match(afterSyncDoc.stdout, /^Drift check: OK$/m);
+
+  // 8. Symlinked ancestor directory for an active host's skills (e.g. ~/.agents -> external dir) is flagged like sync
+  assert.equal(runCli(home, ['install', '--hosts', 'codex']).status, 0);
+  const linkedAgentsTarget = path.join(home, 'linked-agents-dir');
+  fs.cpSync(path.join(home, '.agents'), linkedAgentsTarget, { recursive: true });
+  fs.rmSync(path.join(home, '.agents'), { recursive: true, force: true });
+  fs.symlinkSync(linkedAgentsTarget, path.join(home, '.agents'), process.platform === 'win32' ? 'junction' : 'dir');
+  const linkedAncestorDoc = runCli(home, ['doctor']);
+  assert.equal(linkedAncestorDoc.status, 0);
+  assert.match(linkedAncestorDoc.stdout, /\.agents[\\/]skills[\\/]t3-autonomous-orchestrator[\\/]SKILL\.md .*Unexpected symlink/);
+  assert.match(linkedAncestorDoc.stdout, /^Drift check: 1 issue\(s\) detected$/m);
+  fs.rmSync(path.join(home, '.agents'), { force: true });
+  assert.equal(runCli(home, ['sync']).status, 0);
+  assert.match(runCli(home, ['doctor']).stdout, /^Drift check: OK$/m);
+
+  // 9. Policy missing explicit Hosts line is flagged by doctor (matching sync)
+  fs.writeFileSync(policyPath, read(policyPath).replace(/^- Hosts: .*\r?\n/m, ''), 'utf8');
+  const missingHostsDoc = runCli(home, ['doctor']);
+  assert.equal(missingHostsDoc.status, 0);
+  assert.match(missingHostsDoc.stdout, /policy\.md ERROR:.*explicit Hosts field/);
+  assert.match(missingHostsDoc.stdout, /^Drift check: [1-9]\d* issue\(s\) detected$/m);
 });

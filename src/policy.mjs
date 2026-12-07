@@ -149,6 +149,7 @@ export function renderPolicyMd(policy) {
   return lines.join('\n')
 }
 
+const projectOverridesHeading = /^\s*##\s+project overrides\s*$/i
 const projectOverrideBullet = /^\s*-\s*(.+):\s+([^:=\s]+\s*=.*)$|^\s*-\s*(.+?):(?![\\/])\s*(.*?)\s*$/
 
 export function updatePolicyProjectOverridesMd(rawText, policy) {
@@ -160,7 +161,7 @@ export function updatePolicyProjectOverridesMd(rawText, policy) {
 
   const sections = []
   for (let i = 0; i < lines.length; i++) {
-    if (/^\s*##\s+project overrides\s*$/i.test(lines[i])) {
+    if (projectOverridesHeading.test(lines[i])) {
       let end = lines.length
       for (let j = i + 1; j < lines.length; j++) {
         if (/^\s*#{1,6}\s/.test(lines[j])) {
@@ -178,9 +179,20 @@ export function updatePolicyProjectOverridesMd(rawText, policy) {
   if (sections.length > 0) {
     const preservedNotes = []
     for (const [start, end] of sections) {
+      const sectionNotes = []
       for (let i = start + 1; i < end; i++) {
         const line = lines[i]
-        if (line.trim() && !projectOverrideBullet.test(line)) preservedNotes.push(line)
+        if (projectOverrideBullet.test(line)) continue
+        if (!line.trim()) {
+          if (sectionNotes.length && sectionNotes.at(-1) !== '') sectionNotes.push('')
+        } else {
+          sectionNotes.push(line)
+        }
+      }
+      while (sectionNotes.length && sectionNotes.at(-1) === '') sectionNotes.pop()
+      if (sectionNotes.length) {
+        if (preservedNotes.length) preservedNotes.push('')
+        preservedNotes.push(...sectionNotes)
       }
     }
     const replacement = projectLines.length
@@ -227,7 +239,7 @@ export function parsePolicyMd(text, { requireHosts = false } = {}) {
   let inProjects = false
   for (const line of text.split(/\r?\n/)) {
     if (/^\s*#{1,6}\s/.test(line)) {
-      inProjects = line.trim().toLowerCase() === '## project overrides'
+      inProjects = projectOverridesHeading.test(line)
       continue
     }
     if (inProjects) {

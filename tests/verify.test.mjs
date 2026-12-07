@@ -256,3 +256,47 @@ test('ignores markers inside string literals and inline comments while catching 
     { file: 'tests/strings.test.mjs', rule: 'skip-marker', snippet: 'test.skip("it\'s broken", () => {});' },
   ]);
 });
+
+test('catches multiline test skip/focus options while ignoring non-test objects with skip keys', t => {
+  const { put, commit, verify } = fixture(t);
+  put('tests/options.test.mjs', [
+    'test("existing", {',
+    '  timeout: 100,',
+    '}, () => {});',
+    '',
+  ].join('\n'));
+  commit();
+
+  // Non-test objects with skip/only keys must not trigger warnings
+  put('tests/options.test.mjs', [
+    'const httpClient = { skip: "cache", only: true };',
+    'test("existing", {',
+    '  timeout: 100,',
+    '}, () => {',
+    '  const nested = { skip: "cache" };',
+    '  return [httpClient, nested];',
+    '});',
+    '',
+  ].join('\n'));
+  const clean = verify({ base: 'HEAD', strict: true });
+  assert.equal(clean.ok, true);
+  assert.deepEqual(clean.testWarnings, []);
+
+  // Multiline test options (both newly added and edited into an existing call) are flagged
+  put('tests/options.test.mjs', [
+    'test("existing", {',
+    '  timeout: 100,',
+    '  skip: true,',
+    '}, () => {});',
+    'test("focused", {',
+    '  only: true,',
+    '}, () => {});',
+    '',
+  ].join('\n'));
+  const flagged = verify({ base: 'HEAD', strict: true });
+  assert.equal(flagged.ok, false);
+  assert.deepEqual(flagged.testWarnings, [
+    { file: 'tests/options.test.mjs', rule: 'focus-marker', snippet: 'only: true,' },
+    { file: 'tests/options.test.mjs', rule: 'skip-marker', snippet: 'skip: true,' },
+  ]);
+});

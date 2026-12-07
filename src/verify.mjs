@@ -48,14 +48,20 @@ function owner(pattern) {
 }
 
 const warningRules = [
-  ['focus-marker', [ /\b(?:test|it|describe|suite|context)\.only\s*\(/, /\b(?:fit|fdescribe)\s*\(/, /\{[^}]*\bonly\s*:\s*true\b/ ]],
+  ['focus-marker', [/\b(?:test|it|describe|suite|context)\.only\s*\(/, /\b(?:fit|fdescribe)\s*\(/]],
   ['skip-marker', [
     /\b(?:test|it|describe|suite|context)\.(?:skip|todo)\s*\(/, /\b(?:xit|xdescribe|xtest)\s*\(/,
-    /\{[^}]*\bskip\s*:\s*(?:true\b|"x")/, /\bt\.skip\s*\(/,
+    /\bt\.skip\s*\(/,
     /@pytest\.mark\.(?:skip|skipif|xfail)\b/, /\bpytest\.(?:skip|xfail)\s*\(/,
     /@unittest\.skip(?:If|Unless)?\b/, /\bself\.skipTest\s*\(/,
     /\b[tb]\.Skip(?:f|Now)?\s*\(/, /#\[\s*ignore(?:\s*=|\s*\])/, /@(?:Disabled|Ignore)\b/,
   ]],
+];
+
+const testOptionsCall = /\b(?:test|it|describe|suite|context)\s*\(\s*(?:(?:(?!=>|\bfunction\b)[^;{}()])*,\s*)?\{([^}]*)\}/gs;
+const optionWarningRules = [
+  [0, /\bonly\s*:\s*true\b/g],
+  [1, /\bskip\s*:\s*(?:true\b|"x")/g],
 ];
 
 function stripStringsAndInlineComments(line) {
@@ -65,15 +71,53 @@ function stripStringsAndInlineComments(line) {
     .replace(/\/\/.*$/, '');
 }
 
-function scanWarnings(file, lines) {
+function parseDiffHunks(diffText) {
+  const hunks = [];
+  let current = null;
+  for (const line of diffText.split(/\r?\n/)) {
+    if (line.startsWith('@@ ')) {
+      current = [];
+      hunks.push(current);
+    } else if (!current) {
+      continue;
+    } else if (line.startsWith('+') && !line.startsWith('+++ ')) {
+      current.push({ text: line.slice(1), added: true });
+    } else if (line.startsWith(' ')) {
+      current.push({ text: line.slice(1), added: false });
+    }
+  }
+  return hunks;
+}
+
+function scanWarnings(file, hunks) {
   const matches = warningRules.map(() => new Set());
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (/^(?:\/\/|\/\*|\*|#(?!\[))/.test(trimmed)) continue;
-    const code = stripStringsAndInlineComments(trimmed);
-    warningRules.forEach(([, patterns], i) => {
-      if (patterns.some(pattern => pattern.test(code))) matches[i].add(trimmed.slice(0, 120));
-    });
+  for (const hunk of hunks) {
+    const processed = [];
+    let offset = 0;
+    for (const { text, added } of hunk) {
+      const trimmed = text.trim();
+      const isComment = /^(?:\/\/|\/\*|\*|#(?!\[))/.test(trimmed);
+      const code = isComment ? '' : stripStringsAndInlineComments(trimmed);
+      if (added && code) {
+        warningRules.forEach(([, patterns], i) => {
+          if (patterns.some(pattern => pattern.test(code))) matches[i].add(trimmed.slice(0, 120));
+        });
+      }
+      processed.push({ trimmed, code, added, start: offset, end: offset + code.length });
+      offset += code.length + 1;
+    }
+    const joined = processed.map(entry => entry.code).join('\n');
+    for (const callMatch of joined.matchAll(testOptionsCall)) {
+      const body = callMatch[1];
+      const bodyStart = callMatch.index + callMatch[0].lastIndexOf('{') + 1;
+      for (const [ruleIndex, optionPattern] of optionWarningRules) {
+        for (const optMatch of body.matchAll(optionPattern)) {
+          const pos = bodyStart + optMatch.index;
+          const entry = processed.find(line => pos >= line.start && pos <= line.end);
+          if (entry?.added) matches[ruleIndex].add(entry.trimmed.slice(0, 120));
+        }
+      }
+    }
   }
   return warningRules.flatMap(([rule], i) => [...matches[i]].sort().map(snippet => ({ file, rule, snippet })));
 }
@@ -120,14 +164,13 @@ export function verifyGate1({ repo = process.cwd(), base = null, owned, strict =
   const deletedTestFiles = changedTestFiles.filter(file => deleted.has(file));
 
   const testWarnings = changedTestFiles.filter(file => !deleted.has(file)).flatMap(file => {
-    const lines = comparisons.flatMap(args =>
-      git('diff', '-U0', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', ...args, '--', file)
-        .split(/\r?\n/).filter(line => line.startsWith('+') && !line.startsWith('+++ ')).map(line => line.slice(1)));
+    const hunks = comparisons.flatMap(args =>
+      parseDiffHunks(git('diff', '-U10', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', ...args, '--', file)));
     const absolute = path.join(repoRoot, file);
     if (untracked.has(file) && fs.lstatSync(absolute, { throwIfNoEntry: false })?.isFile()) {
-      return scanWarnings(file, lines.concat(fs.readFileSync(absolute, 'utf8').split(/\r?\n/)));
+      hunks.push(fs.readFileSync(absolute, 'utf8').split(/\r?\n/).map(text => ({ text, added: true })));
     }
-    return scanWarnings(file, lines);
+    return scanWarnings(file, hunks);
   });
   const ok = !outOfScope.length && !deletedTestFiles.length && !(strict && testWarnings.length);
   const summary = `${ok ? 'PASS' : 'FAIL'}: ${changedFiles.length} changed, ${outOfScope.length} out of scope, ${deletedTestFiles.length} deleted test files, ${changedTestFiles.length} changed test files`

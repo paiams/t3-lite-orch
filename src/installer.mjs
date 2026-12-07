@@ -698,7 +698,7 @@ async function run(mode, options = {}) {
       issues++;
     } else if (rawPolicy) {
       try {
-        const parsed = parsePolicyMd(rawPolicy);
+        const parsed = parsePolicyMd(rawPolicy, { requireHosts: true });
         activeHosts = parsed.hosts;
         policyClean = true;
         console.log('policy.md', `present (preset: ${parsed.preset}, hosts: ${parsed.hosts.join(', ') || 'none'})`);
@@ -783,6 +783,12 @@ async function run(mode, options = {}) {
     function inspectSkillEntry(skillParent, { allowedParentTargets = [] } = {}) {
       const skillDir = path.join(skillParent, orch.skillName);
       const skillMd = path.join(skillDir, 'SKILL.md');
+      try {
+        checkPath(path.dirname(skillParent), true);
+      } catch (error) {
+        const status = fs.existsSync(skillMd) ? 'present' : 'missing';
+        return { label: `${status} (${error.message})`, ok: false };
+      }
       const parentStat = safeLstat(skillParent);
       if (!parentStat) return { label: 'missing', ok: false };
       if (parentStat.isSymbolicLink()) {

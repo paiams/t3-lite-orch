@@ -535,4 +535,25 @@ test('rejects newlines in project keys, splits newline-delimited list items clea
   assert.match(removedDup, /<!-- team comment -->/)
   assert.match(removedDup, /Keep this inline note\./)
   assert.deepEqual(parsePolicyMd(removedDup), DEFAULT_POLICY)
+
+  // Multi-space Project Overrides headings parse consistently and preserve blank lines between note paragraphs
+  const spacedHeading = [
+    renderPolicyMd(DEFAULT_POLICY).trimEnd(),
+    '',
+    '##  Project Overrides',
+    '',
+    '- app: preset=token-saver',
+    '',
+    'First note paragraph.',
+    '',
+    'Second note paragraph.',
+    '',
+  ].join('\n')
+  const parsedSpaced = parsePolicyMd(spacedHeading)
+  assert.deepEqual(parsedSpaced.projects, { app: { preset: 'token-saver' } })
+  const addedSecond = setProjectOverride(parsedSpaced, 'another-app', { preset: 'quality-first' })
+  const updatedSpaced = updatePolicyProjectOverridesMd(spacedHeading, addedSecond)
+  assert.match(updatedSpaced, /- another-app: preset=quality-first\n- app: preset=token-saver/)
+  assert.match(updatedSpaced, /First note paragraph\.\n\nSecond note paragraph\.\n$/)
+  assert.deepEqual(parsePolicyMd(updatedSpaced), addedSecond)
 })
