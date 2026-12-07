@@ -4,6 +4,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { verifyGate1 } from '../src/verify.mjs';
 
 function fixture(t) {
@@ -323,4 +324,67 @@ test('catches multiline test skip/focus options while ignoring non-test objects 
   assert.deepEqual(splitFlagged.testWarnings, [
     { file: 'tests/options.test.mjs', rule: 'skip-marker', snippet: 'true,' },
   ]);
+});
+
+test('ignores untracked .serena and --ignore paths while still catching staged, committed, tracked, or owned changes', t => {
+  const { repo, git, put, commit, verify } = fixture(t);
+  put('src/owned.mjs', 'base\n');
+  commit();
+  const base = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
+
+  // Pre-existing untracked .serena/ does not fail ownership check
+  put('src/owned.mjs', 'updated\n');
+  put('.serena/project.yml', 'name: demo\n');
+  put('.serena/cache/index.json', '{}');
+  const defaultIgnore = verify({ base, owned: 'src/owned.mjs' });
+  assert.equal(defaultIgnore.ok, true);
+  assert.deepEqual(defaultIgnore.changedFiles, ['src/owned.mjs']);
+  assert.deepEqual(defaultIgnore.outOfScope, []);
+  assert.deepEqual(defaultIgnore.ignoredUntracked, ['.serena/cache/index.json', '.serena/project.yml']);
+
+  // Explicitly owning .serena/ includes it in changedFiles instead of ignoring it
+  const ownedSerena = verify({ base, owned: 'src/owned.mjs,.serena/' });
+  assert.equal(ownedSerena.ok, true);
+  assert.deepEqual(ownedSerena.changedFiles, ['.serena/cache/index.json', '.serena/project.yml', 'src/owned.mjs']);
+  assert.deepEqual(ownedSerena.ignoredUntracked, []);
+
+  // Custom ignore covers extra untracked paths, while unrelated untracked files still fail
+  put('.vscode/settings.json', '{}');
+  put('stray.txt', 'oops');
+  const customIgnore = verify({ base, owned: 'src/owned.mjs', ignore: '.vscode/' });
+  assert.equal(customIgnore.ok, false);
+  assert.deepEqual(customIgnore.outOfScope, ['stray.txt']);
+  assert.deepEqual(customIgnore.ignoredUntracked, ['.serena/cache/index.json', '.serena/project.yml', '.vscode/settings.json']);
+
+  // CLI --ignore flag works and reports Ignored untracked lines
+  rmSync(path.join(repo, 'stray.txt'));
+  const cliPath = fileURLToPath(new URL('../bin/cli.mjs', import.meta.url));
+  const cliRun = spawnSync(process.execPath, [
+    cliPath,
+    'verify', '--repo', repo, '--base', base, '--owned', 'src/owned.mjs', '--ignore', '.vscode/',
+  ], { encoding: 'utf8' });
+  assert.equal(cliRun.status, 0, cliRun.stderr);
+  assert.match(cliRun.stdout, /PASS: 1 changed, 0 out of scope/);
+  assert.match(cliRun.stdout, /Ignored untracked: \.serena\/project\.yml/);
+  assert.match(cliRun.stdout, /Ignored untracked: \.vscode\/settings\.json/);
+
+  // Staging .serena/ (e.g., via git add -A) must still fail out-of-scope
+  rmSync(path.join(repo, '.vscode'), { recursive: true, force: true });
+  git('add', '.serena/project.yml');
+  const stagedSerena = verify({ base, owned: 'src/owned.mjs' });
+  assert.equal(stagedSerena.ok, false);
+  assert.deepEqual(stagedSerena.outOfScope, ['.serena/project.yml']);
+
+  // Committing .serena/ must still fail out-of-scope
+  git('commit', '-qm', 'accidental serena commit');
+  const committedSerena = verify({ base, owned: 'src/owned.mjs' });
+  assert.equal(committedSerena.ok, false);
+  assert.deepEqual(committedSerena.outOfScope, ['.serena/project.yml']);
+
+  // Modifying a tracked .serena/ file must still fail out-of-scope
+  const trackedBase = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
+  put('.serena/project.yml', 'name: modified\n');
+  const modifiedTracked = verify({ base: trackedBase, owned: 'src/owned.mjs' });
+  assert.equal(modifiedTracked.ok, false);
+  assert.deepEqual(modifiedTracked.outOfScope, ['.serena/project.yml']);
 });

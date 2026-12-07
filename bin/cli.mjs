@@ -18,6 +18,7 @@ const usage = [
   '  --repo PATH                 Git repository path (verify, config) or project name (config)',
   '  --base REF                  Base Git revision to compare against (with verify)',
   '  --owned LIST                Comma-separated owned paths/globs (with verify)',
+  '  --ignore LIST               Comma-separated untracked paths/globs to ignore (with verify)',
   '  --json                      Print structured JSON output (with verify)',
   '  --strict                    Fail on test warnings (with verify)',
   '  --interactive               Force interactive arrow-key wizard',
@@ -44,7 +45,7 @@ try {
   if (!Object.hasOwn(commands, cmd)) throw new UsageError('Unknown command ' + cmd);
 
   const boolFlags = ['dry-run', 'force', 'skip-t3-sync', 'interactive', 'show', 'json', 'unset', 'strict'];
-  const stringFlags = ['target-home', 'preset', 'hosts', 'prefer', 'tight-quota', 'avoid', 'repo', 'base', 'owned'];
+  const stringFlags = ['target-home', 'preset', 'hosts', 'prefer', 'tight-quota', 'avoid', 'repo', 'base', 'owned', 'ignore'];
   const { values } = parseArgs({
     args,
     options: {
@@ -71,7 +72,7 @@ try {
       install: [...configure, 'force'],
       config: configAllowed,
       sync: writes,
-      verify: ['repo', 'base', 'owned', 'json', 'strict'],
+      verify: ['repo', 'base', 'owned', 'ignore', 'json', 'strict'],
       doctor: common,
       uninstall: [...writes, 'force'],
     };
