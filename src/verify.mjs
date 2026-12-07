@@ -58,11 +58,65 @@ const warningRules = [
   ]],
 ];
 
-const testOptionsCall = /\b(?:test|it|describe|suite|context)\s*\(\s*(?:(?:(?!=>|\bfunction\b)[^;{}()])*,\s*)?\{([^}]*)\}/gs;
+const testCallStart = /\b(?:test|it|describe|suite|context)\s*\(/g;
 const optionWarningRules = [
   [0, /\bonly\s*:\s*true\b/g],
   [1, /\bskip\s*:\s*(?:true\b|"x")/g],
 ];
+
+function findTestOptionsBodies(code) {
+  const bodies = [];
+  for (const callMatch of code.matchAll(testCallStart)) {
+    let i = callMatch.index + callMatch[0].length;
+    let paren = 1, bracket = 0, brace = 0;
+    let argIndex = 0;
+    let argHasNonSpace = false;
+    while (i < code.length && paren > 0) {
+      const ch = code[i];
+      if (paren === 1 && bracket === 0 && brace === 0) {
+        if (ch === ',') {
+          argIndex++;
+          argHasNonSpace = false;
+          if (argIndex > 1) break;
+          i++;
+          continue;
+        }
+        if (ch === '{' && !argHasNonSpace) {
+          const bodyStart = i + 1;
+          let depth = 1;
+          let topLevel = '';
+          i++;
+          while (i < code.length && depth > 0) {
+            const c = code[i];
+            if (c === '{') {
+              depth++;
+              topLevel += ' ';
+            } else if (c === '}') {
+              depth--;
+              if (depth > 0) topLevel += ' ';
+            } else {
+              topLevel += depth === 1 ? c : (c === '\n' ? '\n' : ' ');
+            }
+            i++;
+          }
+          if (depth === 0) bodies.push({ bodyStart, body: topLevel });
+          break;
+        }
+        if (ch === ';') break;
+        if (ch === ')') break;
+        if (!/\s/.test(ch)) argHasNonSpace = true;
+      }
+      if (ch === '(') paren++;
+      else if (ch === ')') paren--;
+      else if (ch === '[') bracket++;
+      else if (ch === ']') bracket--;
+      else if (ch === '{') brace++;
+      else if (ch === '}') brace--;
+      i++;
+    }
+  }
+  return bodies;
+}
 
 function stripStringsAndInlineComments(line) {
   return line
@@ -107,14 +161,13 @@ function scanWarnings(file, hunks) {
       offset += code.length + 1;
     }
     const joined = processed.map(entry => entry.code).join('\n');
-    for (const callMatch of joined.matchAll(testOptionsCall)) {
-      const body = callMatch[1];
-      const bodyStart = callMatch.index + callMatch[0].lastIndexOf('{') + 1;
+    for (const { bodyStart, body } of findTestOptionsBodies(joined)) {
       for (const [ruleIndex, optionPattern] of optionWarningRules) {
         for (const optMatch of body.matchAll(optionPattern)) {
-          const pos = bodyStart + optMatch.index;
-          const entry = processed.find(line => pos >= line.start && pos <= line.end);
-          if (entry?.added) matches[ruleIndex].add(entry.trimmed.slice(0, 120));
+          const matchStart = bodyStart + optMatch.index;
+          const matchEnd = matchStart + optMatch[0].length;
+          const entry = processed.find(line => line.added && line.end >= matchStart && line.start <= matchEnd);
+          if (entry) matches[ruleIndex].add(entry.trimmed.slice(0, 120));
         }
       }
     }

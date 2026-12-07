@@ -291,6 +291,7 @@ test('catches multiline test skip/focus options while ignoring non-test objects 
     'test("focused", {',
     '  only: true,',
     '}, () => {});',
+    'test(getTitle(), { skip: true, meta: { skip: "ignored" } }, () => {});',
     '',
   ].join('\n'));
   const flagged = verify({ base: 'HEAD', strict: true });
@@ -298,5 +299,28 @@ test('catches multiline test skip/focus options while ignoring non-test objects 
   assert.deepEqual(flagged.testWarnings, [
     { file: 'tests/options.test.mjs', rule: 'focus-marker', snippet: 'only: true,' },
     { file: 'tests/options.test.mjs', rule: 'skip-marker', snippet: 'skip: true,' },
+    { file: 'tests/options.test.mjs', rule: 'skip-marker', snippet: 'test(getTitle(), { skip: true, meta: { skip: "ignored" } }, () => {});' },
+  ]);
+
+  // Changing only the value line beneath an existing `skip:` key is also flagged
+  put('tests/options.test.mjs', [
+    'test("split-value", {',
+    '  skip:',
+    '    false,',
+    '}, () => {});',
+    '',
+  ].join('\n'));
+  commit();
+  put('tests/options.test.mjs', [
+    'test("split-value", {',
+    '  skip:',
+    '    true,',
+    '}, () => {});',
+    '',
+  ].join('\n'));
+  const splitFlagged = verify({ base: 'HEAD', strict: true });
+  assert.equal(splitFlagged.ok, false);
+  assert.deepEqual(splitFlagged.testWarnings, [
+    { file: 'tests/options.test.mjs', rule: 'skip-marker', snippet: 'true,' },
   ]);
 });
