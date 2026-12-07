@@ -4,7 +4,7 @@
 
 **Lightweight multi-agent orchestration for T3 Code.**
 
-![Node 20+](https://img.shields.io/badge/node-20%2B-3fb950?labelColor=black&style=flat-square)
+![Node 22+](https://img.shields.io/badge/node-22%2B-3fb950?labelColor=black&style=flat-square)
 ![Zero Dependencies](https://img.shields.io/badge/deps-zero-58a6ff?labelColor=black&style=flat-square)
 ![Offline Install](https://img.shields.io/badge/install-100%25%20offline-e3b341?labelColor=black&style=flat-square)
 ![Cross Platform](https://img.shields.io/badge/os-Windows%20%7C%20macOS%20%7C%20Linux-bc8cff?labelColor=black&style=flat-square)
@@ -20,12 +20,10 @@ Antigravity (Gemini), Claude Code, and Codex share the same policy and run histo
 ## Install
 
 ```sh
-git clone https://github.com/paiams/t3-lite-orch.git
-cd t3-lite-orch
-node bin/cli.mjs install
+npx t3-lite-orch install
 ```
 
-The installer uses Node.js 20+. Pick your harnesses, policy preset, and model preferences in the terminal.
+The installer uses Node.js 22+. Pick your harnesses, policy preset, and model preferences in the terminal.
 
 [Install options and reference ↓](#details)
 
@@ -54,14 +52,20 @@ On top of T3 Code’s multi-harness setup, delegation, and Git worktrees, **t3-l
 <details>
 <summary><b>Install options</b></summary>
 
-From the cloned repository, you can also run `.\install.ps1` in Windows PowerShell or `bash install.sh` on macOS and Linux.
+For an offline install from source, clone the repository and run `node bin/cli.mjs install` (or `.\install.ps1` in Windows PowerShell / `bash install.sh` on macOS and Linux):
+
+```sh
+git clone https://github.com/paiams/t3-lite-orch.git
+cd t3-lite-orch
+node bin/cli.mjs install
+```
 
 In an interactive terminal, use `↑`/`↓`, `Space`, and `Enter` to choose your harnesses, a preset (`balanced`, `token-saver`, `quality-first`), and optional `Tight-Quota` and `Prefer` patterns. The picker reads the local T3 Code model cache (`~/.t3/caches/*.json`).
 
 ```sh
-node bin/cli.mjs install --dry-run  # preview changes
-node bin/cli.mjs install --yes      # install with defaults or supplied flags
-node bin/cli.mjs doctor             # check the installation
+npx t3-lite-orch install --dry-run  # preview changes
+npx t3-lite-orch install --yes      # install with defaults or supplied flags
+npx t3-lite-orch doctor             # check the installation
 ```
 
 </details>

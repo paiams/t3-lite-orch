@@ -4,7 +4,7 @@
 
 **T3 Code를 위한 가벼운 멀티에이전트 오케스트레이터.**
 
-![Node 20+](https://img.shields.io/badge/node-20%2B-3fb950?labelColor=black&style=flat-square)
+![Node 22+](https://img.shields.io/badge/node-22%2B-3fb950?labelColor=black&style=flat-square)
 ![Zero Dependencies](https://img.shields.io/badge/deps-zero-58a6ff?labelColor=black&style=flat-square)
 ![Offline Install](https://img.shields.io/badge/install-100%25%20offline-e3b341?labelColor=black&style=flat-square)
 ![Cross Platform](https://img.shields.io/badge/os-Windows%20%7C%20macOS%20%7C%20Linux-bc8cff?labelColor=black&style=flat-square)
@@ -20,12 +20,10 @@ Antigravity(Gemini), Claude Code, Codex가 같은 정책과 실행 기록을 공
 ## Install
 
 ```sh
-git clone https://github.com/paiams/t3-lite-orch.git
-cd t3-lite-orch
-node bin/cli.mjs install
+npx t3-lite-orch install
 ```
 
-설치에는 Node.js 20 이상이 필요합니다. 터미널에서 연결할 하네스, 정책 프리셋, 모델 선호도를 고릅니다.
+설치에는 Node.js 22 이상이 필요합니다. 터미널에서 연결할 하네스, 정책 프리셋, 모델 선호도를 고릅니다.
 
 [설치 옵션과 레퍼런스 ↓](#details)
 
@@ -54,14 +52,20 @@ T3 Code가 제공하는 멀티 하네스, 작업 위임, Git worktree 위에 **t
 <details>
 <summary><b>설치 옵션</b></summary>
 
-내려받은 저장소에서 Windows PowerShell은 `.\install.ps1`, macOS와 Linux는 `bash install.sh`로도 설치할 수 있습니다.
+오프라인으로 소스에서 설치하려면 저장소를 내려받은 뒤 `node bin/cli.mjs install`(Windows PowerShell은 `.\install.ps1`, macOS·Linux는 `bash install.sh`)을 실행합니다:
+
+```sh
+git clone https://github.com/paiams/t3-lite-orch.git
+cd t3-lite-orch
+node bin/cli.mjs install
+```
 
 대화형 터미널에서 `↑`/`↓`, `Space`, `Enter`로 하네스, 프리셋(`balanced`, `token-saver`, `quality-first`), `Tight-Quota`와 `Prefer` 패턴을 고릅니다. 모델 목록은 로컬 T3 Code 캐시(`~/.t3/caches/*.json`)에서 읽어 옵니다.
 
 ```sh
-node bin/cli.mjs install --dry-run  # 설치 변경 사항 미리 보기
-node bin/cli.mjs install --yes      # 기본값 또는 지정한 옵션으로 설치
-node bin/cli.mjs doctor             # 설치 상태 확인
+npx t3-lite-orch install --dry-run  # 설치 변경 사항 미리 보기
+npx t3-lite-orch install --yes      # 기본값 또는 지정한 옵션으로 설치
+npx t3-lite-orch doctor             # 설치 상태 확인
 ```
 
 </details>

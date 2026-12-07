@@ -681,7 +681,7 @@ async function run(mode, options = {}) {
   const isTTY = Boolean(stdin?.isTTY && stdout?.isTTY);
 
   if (mode === 'doctor') {
-    const nodeOk = Number(process.versions.node.split('.')[0]) >= 20;
+    const nodeOk = Number(process.versions.node.split('.')[0]) >= 22;
     console.log('Node', process.version, nodeOk ? 'OK' : 'unsupported');
     let issues = nodeOk ? 0 : 1;
     let activeHosts = DEFAULT_POLICY.hosts;
