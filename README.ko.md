@@ -31,16 +31,19 @@ npx t3-lite-orch install
 
 ## What you get
 
-T3 Code가 제공하는 멀티 하네스, 작업 위임, Git worktree 위에 **t3-lite-orch**가 자동 모델 라우팅과 검증 기준을 더해, 여러 모델이 일관되게 협업하도록 만듭니다.
+T3 Code가 제공하는 멀티 하네스, 작업 위임, Git worktree 위에 **t3-lite-orch**가 **리드 오케스트레이터(Lead Orchestrator)** 워크플로(기본 프리셋 `lead`), 자동 모델 라우팅, 검증 기준을 더해 여러 모델이 일관되게 협업하도록 만듭니다.
+
+- **리드 오케스트레이터 중심 조율.**<br>
+  메인 에이전트가 리드이자 코디네이터로 동작합니다. 목표와 완료 기준을 세우고, 위임한 방향·설계 브리프(`ROLE: design`)를 검토해 최종 결정을 내린 뒤, 코드·테스트 구현을 위임하고 독립 리뷰어(`ROLE: review`)의 검토를 거쳐 최종 통합까지 조율합니다.
 
 - **연결된 구독 안에서 자동으로 모델 배분.**<br>
-  매번 모델을 고르거나 단순 작업에 아껴야 할 쿼터를 쓸 필요가 없습니다. 작은 수정은 메인 에이전트가 바로 처리하고, 큰 작업은 사용 가능 여부와 이전 실행 결과를 바탕으로 Antigravity, Claude Code, Codex에 자동 배분합니다. 쿼터 한도나 장애가 나면 다른 모델로 자동 전환합니다.
+  매번 모델을 고르거나 단순 작업에 아껴야 할 쿼터를 쓸 필요가 없습니다. 사용 가능 여부와 이전 실행 결과를 바탕으로 Antigravity, Claude Code, Codex에 작업을 자동 배분하고, 쿼터 한도나 장애가 나면 다른 모델로 자동 전환합니다. 기본 프리셋은 `lead`이며, 메인 에이전트가 직접 맡을 작업 비중을 조절하고 싶을 때 `balanced`, `token-saver`, `quality-first`도 그대로 쓸 수 있습니다.
 
 - **충돌과 이탈을 막는 안전한 병렬 작업.**<br>
-  독립된 작업은 담당 파일이 겹치지 않게 나눠 Git worktree로 병렬 실행합니다. 통합 전에 `verify`로 담당 범위 밖 수정이나 테스트 삭제 여부를 자동으로 걸러냅니다.
+  독립된 구현 작업은 담당 파일이 겹치지 않게 나눠 Git worktree로 병렬 실행합니다. 통합 전에 `verify`로 담당 범위 밖 수정이나 테스트 삭제 여부를 자동으로 걸러냅니다.
 
 - **완료 보고 전에 독립 리뷰와 실제 검증.**<br>
-  “완료했습니다”라는 말만 믿지 않고, 메인 에이전트가 테스트 diff를 직접 확인하고 필요한 검사를 실행합니다. 정책이나 변경 위험도에 따라 독립 리뷰어의 교차 리뷰도 자동으로 거칩니다.
+  “완료했습니다”라는 말만 믿지 않고, 새 컨텍스트의 독립 리뷰어(`ROLE: review`)가 `BLOCKER`와 `NIT`를 구분해 교차 검토하고(수정 라운드 최대 2회), 메인 리드가 테스트 diff와 검사를 직접 확인한 뒤 통합합니다.
 
 - **하네스를 바꿔도 그대로 이어지는 기준.**<br>
   T3 Code에서 Antigravity, Claude Code, Codex를 오가도 같은 정책, 프로젝트별 예외, 모델 실행 기록을 공유합니다. 작업 중 채팅으로 “정책 `token-saver`로 바꿔줘”처럼 바로 조정할 수도 있습니다.
@@ -60,7 +63,7 @@ cd t3-lite-orch
 node bin/cli.mjs install
 ```
 
-대화형 터미널에서 `↑`/`↓`, `Space`, `Enter`로 하네스, 프리셋(`balanced`, `token-saver`, `quality-first`), `Tight-Quota`와 `Prefer` 패턴을 고릅니다. 모델 목록은 로컬 T3 Code 캐시(`~/.t3/caches/*.json`)에서 읽어 옵니다.
+대화형 터미널에서 `↑`/`↓`, `Space`, `Enter`로 하네스, 프리셋(기본값 `lead`, 또는 `balanced`, `token-saver`, `quality-first`), `Tight-Quota`와 `Prefer` 패턴을 고릅니다. 모델 목록은 로컬 T3 Code 캐시(`~/.t3/caches/*.json`)에서 읽어 옵니다.
 
 ```sh
 npx t3-lite-orch install --dry-run  # 설치 변경 사항 미리 보기
@@ -77,7 +80,7 @@ npx t3-lite-orch doctor             # 설치 상태 확인
 
 T3 Code 채팅에서 `~/.t3-lite-orch/cache/policy.md`를 바꿀 수 있습니다. “Codex에서만 오케스트레이터 꺼줘” 또는 “오케스트레이션 전부 멈춰줘(`Hosts: none`)”라고 말해 보세요. 하네스 구성이 바뀌면 에이전트가 `sync`를 실행해 반영합니다. 상태나 모델 평가표를 요청하면 현재 정책, 모델 등급, 최근 실행 결과를 볼 수 있습니다.
 
-프리셋은 작업 위임 범위, 추론 effort 상한, 독립 리뷰 기준을 정합니다. 모델은 `Prefer`, `Tight-Quota`, `Avoid`로 조정할 수 있습니다. 프로젝트별 설정은 `config --repo <경로-또는-이름>`으로 관리하거나 `policy.md`의 `## Project Overrides` 아래에 `- my-repo: preset=quality-first, prefer=codex/*|antigravity/gemini-*`처럼 추가합니다. 연결된 Git worktree는 자체 경로나 이름에 맞는 설정이 있으면 우선 적용하고, 없으면 원본 checkout의 정책을 따릅니다.
+프리셋(기본값 `lead`, 메인 에이전트 직접 수행 비중을 조절하는 `balanced`, `token-saver`, `quality-first`)은 작업 위임 범위, 추론 effort 상한, 독립 리뷰 기준을 정합니다. 모델은 `Prefer`, `Tight-Quota`, `Avoid`로 조정할 수 있습니다. 프로젝트별 설정은 `config --repo <경로-또는-이름>`으로 관리하거나 `policy.md`의 `## Project Overrides` 아래에 `- my-repo: preset=quality-first, prefer=codex/*|antigravity/gemini-*`처럼 추가합니다. 연결된 Git worktree는 자체 경로나 이름에 맞는 설정이 있으면 우선 적용하고, 없으면 원본 checkout의 정책을 따릅니다.
 
 ```sh
 node bin/cli.mjs config
@@ -92,8 +95,9 @@ node bin/cli.mjs config --repo . --unset
 
 ### 위임과 검증
 
+- 기본 `lead` 프리셋에서 메인 에이전트는 전체 흐름을 조율합니다: 목표·완료 기준 수립 → 방향·설계 브리프 위임(`ROLE: design`) 및 메인 검토·최종 결정 → 코드·테스트 구현 위임(독립 작업은 병렬 worktree) → 새 컨텍스트 독립 리뷰 위임(`ROLE: review`, `BLOCKER`/`NIT` 분류 및 수정 라운드 최대 2회) → 최종 검증 및 통합 조율.
 - 같은 프로바이더와 설정으로 처리할 단순 작업에는 네이티브 서브에이전트를 쓸 수 있습니다. 모델·옵션 지정, 다른 프로바이더 호출, worktree 격리, 백그라운드 실행, 독립 리뷰에는 `delegate_task`를 씁니다.
-- 모델 역량은 `T0`(경량), `T1`(표준), `T2`(최상위), `T3`(메인 에이전트)로 나눕니다. 평가 기록이 없는 모델은 `T1`부터 시작합니다. 자세한 평가·보정 방식은 [라우팅 가이드](templates/orchestrator-skill/references/routing-guide.md)에 있습니다.
+- 모델 역량은 `T0`(경량), `T1`(표준), `T2`(설계·고난도 작업·리뷰용 최상위), `T3`(목표 설정·의사결정 검토·통합을 맡는 메인 리드 오케스트레이터)로 나눕니다. 평가 기록이 없는 모델은 `T1`부터 시작합니다. 자세한 평가·보정 방식은 [라우팅 가이드](templates/orchestrator-skill/references/routing-guide.md)에 있습니다.
 - `ROLE: debug` 워커는 버그를 최소 입력으로 재현하고 호출 경로를 추적한 뒤 가설을 하나씩 검증합니다. 가설이 두 번 빗나가면 `BLOCKED`로 보고합니다. 3단계 검증 절차는 [오케스트레이터 스킬](templates/orchestrator-skill/SKILL.md)에 있습니다.
 
 ### CLI 레퍼런스
@@ -114,7 +118,7 @@ node bin/cli.mjs uninstall [--force]   # 하네스 마커·스킬 제거 (--forc
 | `--owned <csv>` | 쉼표로 구분한 담당 파일 경로 |
 | `--strict` | 테스트 skip/focus 마커 경고가 발견되면 `verify`를 실패 처리 |
 | `--json` | 검증 결과를 JSON으로 출력 |
-| `--preset <name>` | `balanced` \| `token-saver` \| `quality-first` |
+| `--preset <name>` | `lead` \| `balanced` \| `token-saver` \| `quality-first` |
 | `--hosts <csv>` | 연결할 하네스 목록 (`antigravity,claude,codex`) 또는 `none` |
 | `--prefer <csv>` | 우선 사용할 모델/프로바이더 (예: `codex/*`) |
 | `--tight-quota <csv>` | 아껴 쓸 모델/프로바이더 (예: `antigravity/claude-*`) |
