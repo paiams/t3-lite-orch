@@ -1,6 +1,6 @@
 {
   "name": "t3-lite-orch",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Portable zero-dependency installer for the T3 Code Autonomous Master Orchestrator.",
   "type": "module",
   "license": "MIT",
