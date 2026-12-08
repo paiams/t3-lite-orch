@@ -48,7 +48,7 @@ Reconcile active models with cache:
 - **Default-FAIL Discipline**: Every `C1..Cn` starts as `FAIL`. Flip to `PASS` only with observed command execution and output evidence (never create temp tracking files in the repo; use `update_steps` / session state).
 
 ## Step 2. Shared Contracts & Dirty-Tree Guard
-- Before delegating, check `git status --porcelain` and the repository's `AGENTS.md` commit policy.
+- Before delegating, check `git status --porcelain --untracked-files=all` and the repository's `AGENTS.md` commit policy. Leave unrelated pre-existing untracked files untouched. If a unit needs any of them as input, treat them as uncommitted dependencies.
 - Finalize interfaces, types, and schemas shared across parallel units on the main agent first.
 - **Dirty Tree / Uncommitted-Work Guard**: `isolation: "worktree"` checks out committed HEAD and omits uncommitted edits. If repo policy forbids unsolicited commits or units depend on uncommitted scaffolding, **never commit without permission** — switch to `parallel read-only (shared) + sequential writes (shared)`, or ask the user before making a temporary commit/branch.
 
@@ -63,8 +63,8 @@ Reconcile active models with cache:
 
 ## Step 4. Parallel Delegation & Zero-Polling Wait
 - Read-only research and reviews: parallel with `isolation: "shared"`.
-- Parallel file edits: use `isolation: "worktree"`, `mode: "async"` only when the working tree is clean and shared contracts are committed (never create worktrees in shell).
-- Every brief must follow `brief-templates.md`: `[DELEGATED WORKER]` guard, absolute paths, owned files, shared contracts, Default-FAIL `C1..Cn`, **no test tampering**, **early `BLOCKED` return**, and no leftover background processes.
+- Parallel file edits: use `isolation: "worktree"`, `mode: "async"` only when the Step 2 guard passes and shared contracts are committed (never create worktrees in shell).
+- Every brief must follow `brief-templates.md`: `[DELEGATED WORKER]` guard, absolute paths, owned files, shared contracts, Default-FAIL `C1..Cn`, **no test tampering**, **early `BLOCKED` return**, and no leftover background processes. Scope criteria must allow unrelated pre-existing untracked files recorded at the start of work.
 - Launch independent delegations together in one turn (`mode: "async"`, unique `clientRequestId`), then end your turn without polling (`task_status`/`sleep`). After completion wakes you, read `task_status` to record `executedModel` and results.
 
 ## Step 5. Failure Triage & Fresh-Context Recovery (Max 3 Attempts per Unit)
@@ -83,7 +83,7 @@ Rules:
 ## Step 6. 3-Stage Evidence-Based Verification
 1. **Gate 1 — Mechanical Verification (Main Agent Directly; Physical Defense of Soft Guards)**
    - **Targeted Red-Green**: For bug fixes, auth/security, parsers, and config-merge logic, verify a failing regression test (Red) before confirming it passes after the fix (Green); avoid forcing blanket TDD on UI/prototypes.
-   - Run `node "$HOME/.t3-lite-orch/cli/bin/cli.mjs" verify --repo <root> --base <base> --owned <csv>` (add `--strict` to fail on added skip/focus test markers) in the worker checkout to check owned-file scope across commits, index, and working tree, block deleted test files, surface test skip/focus warnings, and list changed test files. Resolve out-of-scope edits before integration. Without the CLI, compare `git diff --name-only <base> HEAD` and `git status --porcelain --untracked-files=all` against `FILES YOU OWN`.
+   - Run `node "$HOME/.t3-lite-orch/cli/bin/cli.mjs" verify --repo <root> --base <base> --owned <csv>` in the worker checkout to check owned-file scope across commits, index, and working tree, block deleted test files, surface test skip/focus warnings, and list changed test files. Add `--strict` to fail on added skip/focus test markers. Use `--ignore <csv>` only for exact unrelated file paths recorded as untracked before edits in that checkout. Owned, tracked, staged, and committed changes are still checked. Without the CLI, compare `git diff --name-only <base> HEAD` and `git status --porcelain --untracked-files=all` against `FILES YOU OWN` using the same pre-edit untracked list. Resolve out-of-scope edits before integration.
    - For every file in `changedTestFiles`, inspect `git diff` directly on the main agent (and/or Gate 2 review) to verify no skipped/focused markers, weakened assertions, or hardcoded bypasses were introduced.
    - Merge worktree branches sequentially (resolve conflicts semantically), then run tests/lint/build directly on the main agent to confirm `exit 0` → mark matching `C1..Cn` as `PASS`.
 2. **Gate 2 — Independent Review (Triggered per `Gate 2 Review` in `policy.md`)**

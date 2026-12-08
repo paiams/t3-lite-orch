@@ -21,11 +21,11 @@ CONSTRAINTS
 - Do NOT spawn subagents, orchestrate, add unspecified dependencies, or leave background processes running.
 - No test tampering: never delete existing tests, weaken assertions, add skip/xfail, or hardcode bypasses.
 - Early BLOCKED: if specs are ambiguous, contracts conflict, changes exceed owned files, or destructive actions are needed, do NOT guess — return `Status: BLOCKED` + `Blocking Question` immediately.
-- worktree: commit to current branch when done (never push) / shared: edit only owned files (never run `git add -A/.` or `stash`).
+- Git scope: never run `git add -A`, `git add .`, or `git stash`. Before editing, record unrelated untracked file paths in session state using `git ls-files --others --exclude-standard`. Leave those files untouched and report the paths for Gate 1. In `worktree`, stage and commit only owned files explicitly (`git add -- <owned-files>`, never push); in `shared`, edit only owned files.
 
 ACCEPTANCE CRITERIA (Default-FAIL: PASS only with observed execution evidence)
 - C1 [run]: <condition> — `<command>`
-- C2: <static/scope condition>
+- C2: <scope/static condition — check committed, staged, and working-tree changes against owned paths, allowing only unrelated untracked files recorded before edits>
 
 REPORT BACK (concise)
 1. Status: DONE | BLOCKED | PARTIAL

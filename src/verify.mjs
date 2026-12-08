@@ -175,7 +175,7 @@ function scanWarnings(file, hunks) {
   return warningRules.flatMap(([rule], i) => [...matches[i]].sort().map(snippet => ({ file, rule, snippet })));
 }
 
-export function verifyGate1({ repo = process.cwd(), base = null, owned, strict = false } = {}) {
+export function verifyGate1({ repo = process.cwd(), base = null, owned, ignore, strict = false } = {}) {
   const runGit = (cwd, ...args) => execFileSync('git', ['--literal-pathspecs', ...args], {
     cwd, encoding: 'utf8', input: '', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 128 * 1024 * 1024,
   });
@@ -201,17 +201,27 @@ export function verifyGate1({ repo = process.cwd(), base = null, owned, strict =
   if (head && head !== revision) comparisons.push([revision, head]);
   comparisons.push(['--cached', revision], [revision]);
   for (const args of comparisons) collect(...args);
-  const untracked = new Set(git('ls-files', '--others', '--exclude-standard', '-z').split('\0').filter(Boolean));
-  for (const file of untracked) {
-    changed.add(file);
-  }
-
-  const changedFiles = [...changed].sort();
   const hasOwnedFilter = owned !== undefined && owned !== null;
   const owners = hasOwnedFilter
     ? (Array.isArray(owned) ? owned : String(owned).split(','))
       .map(value => normalizeOwned(value, repoRoot)).filter(Boolean).map(owner)
     : [];
+  const ignoreMatchers = (Array.isArray(ignore) ? ignore : String(ignore ?? '').split(','))
+    .map(value => normalizeOwned(value, repoRoot)).filter(Boolean).map(owner);
+  const untracked = new Set();
+  const ignoredUntrackedSet = new Set();
+  for (const file of git('ls-files', '--others', '--exclude-standard', '-z').split('\0').filter(Boolean)) {
+    const isExplicitlyOwned = hasOwnedFilter && owners.some(matches => matches(file));
+    if (!changed.has(file) && !isExplicitlyOwned && ignoreMatchers.some(matches => matches(file))) {
+      ignoredUntrackedSet.add(file);
+      continue;
+    }
+    untracked.add(file);
+    changed.add(file);
+  }
+
+  const changedFiles = [...changed].sort();
+  const ignoredUntracked = [...ignoredUntrackedSet].sort();
   const outOfScope = hasOwnedFilter ? changedFiles.filter(file => !owners.some(matches => matches(file))) : [];
   const changedTestFiles = changedFiles.filter(isTestFile);
   const deletedTestFiles = changedTestFiles.filter(file => deleted.has(file));
@@ -228,7 +238,7 @@ export function verifyGate1({ repo = process.cwd(), base = null, owned, strict =
   const ok = !outOfScope.length && !deletedTestFiles.length && !(strict && testWarnings.length);
   const summary = `${ok ? 'PASS' : 'FAIL'}: ${changedFiles.length} changed, ${outOfScope.length} out of scope, ${deletedTestFiles.length} deleted test files, ${changedTestFiles.length} changed test files`
     + (testWarnings.length ? `, ${testWarnings.length} test warnings` : '');
-  return { ok, repo: repoRoot, base, changedFiles, outOfScope, deletedTestFiles, changedTestFiles, testWarnings, summary };
+  return { ok, repo: repoRoot, base, changedFiles, outOfScope, deletedTestFiles, changedTestFiles, testWarnings, ignoredUntracked, summary };
 }
 
 export function runVerify({ json = false, strict = false, ...options } = {}) {
@@ -240,6 +250,7 @@ export function runVerify({ json = false, strict = false, ...options } = {}) {
     ...result.deletedTestFiles.map(file => 'Deleted test file: ' + file),
     ...result.changedTestFiles.filter(file => !deletedSet.has(file)).map(file => 'Review test diff: ' + file),
     ...result.testWarnings.map(w => `Warning (${w.rule}): ${w.file}: ${w.snippet}`),
+    ...result.ignoredUntracked.map(file => 'Ignored untracked: ' + file),
   ].join('\n'));
   if (!result.ok) process.exitCode = 1;
   return result;
