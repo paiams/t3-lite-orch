@@ -49,13 +49,8 @@ Reconcile active models with cache:
 - **Default-FAIL Discipline**: Every `C1..Cn` starts as `FAIL`. Flip to `PASS` only with observed command execution and output evidence (never create temp tracking files in the repo; use `update_steps` / session state).
 
 ## Step 2. Shared Contracts & Dirty-Tree Guard
-<<<<<<< HEAD
-- Before delegating writes, check `git status --porcelain --untracked-files=all` and the repository's `AGENTS.md` commit policy. Record and leave pre-existing untracked local tool directories such as `.serena/`, `.vscode/`, and `.idea/` untouched. Never stage them or stash existing work.
-- Finalize shared interfaces, types, and schemas before parallel work. Under `lead`, delegate any shared contract code or scaffolding to a prerequisite implementation worker and verify and integrate it before launching dependents. Use sequential `shared` workers when the prerequisite must remain uncommitted.
-=======
-- Before delegating, check `git status --porcelain --untracked-files=all` and the repository's `AGENTS.md` commit policy. Leave unrelated pre-existing untracked files untouched. If a unit needs any of them as input, treat them as uncommitted dependencies.
-- Finalize interfaces, types, and schemas shared across parallel units on the main agent first.
->>>>>>> origin/main
+- Before delegating writes, check `git status --porcelain --untracked-files=all` and the repository's `AGENTS.md` commit policy. Record and leave unrelated pre-existing untracked files (such as `.serena/`, `.vscode/`, and `.idea/`) untouched; never stage them or stash existing work. If a unit needs any of them as input, treat them as uncommitted dependencies.
+- Finalize shared interfaces, types, and schemas before parallel work. Under `lead`, delegate any shared contract code or scaffolding to a prerequisite implementation worker and verify and integrate it before launching dependents (use sequential `shared` workers when the prerequisite must remain uncommitted).
 - **Dirty Tree / Uncommitted-Work Guard**: `isolation: "worktree"` checks out committed HEAD and omits uncommitted edits. If repo policy forbids unsolicited commits or units depend on uncommitted scaffolding, **never commit without permission** — switch to `parallel read-only (shared) + sequential writes (shared)`, or ask the user before making a temporary commit/branch.
 
 ## Step 3. Dynamic Evaluation-Driven Routing
@@ -75,11 +70,11 @@ Reconcile active models with cache:
 
 ## Step 5. Failure Triage & Fresh-Context Recovery (Max 3 Attempts per Unit)
 - For a delegated investigation, use the `ROLE: debug` brief in [brief-templates.md](./references/brief-templates.md). Check the project's effective routing policy with `node "$HOME/.t3-lite-orch/cli/bin/cli.mjs" config --show --repo <root>`.
-- **Root-Cause First (bugs/incidents)**: Never patch code without minimal reproduction → call/data-flow tracing → single-hypothesis verification. If two consecutive fix attempts for the same bug fail, halt patching and re-evaluate assumptions/architecture.
-1. **Early `BLOCKED`**: Ambiguous spec, out-of-scope dependency, or destructive boundary → adjust spec/scope (ask user if needed) and launch a fresh `delegate_task`.
+- **Root-Cause First (bugs/incidents)**: Never patch code without minimal reproduction → call/data-flow tracing → single-hypothesis verification. If a bug fix attempt fails, switch to `ROLE: debug` with higher effort rather than blind patching; if two consecutive fix attempts for the same bug fail, halt patching and re-evaluate assumptions/architecture.
+1. **Early `BLOCKED`**: Ambiguous spec, out-of-scope dependency, interface conflict, or destructive boundary → if blocked by an out-of-scope dependency or interface conflict, escalate to `ROLE: design` before re-delegating; otherwise adjust spec/scope (ask user if needed) and launch a fresh `delegate_task`.
 2. **Spec failure**: Missing/unclear brief → tighten brief and retry at same tier with a fresh `delegate_task`.
 3. **Environment / Quota failure**: Rate limit or provider outage → fail over immediately to the next best available model/provider without waiting for reset.
-4. **Capability failure**: Raise effort first, then escalate to a higher-ranked evaluated model.
+4. **Capability failure**: Raise effort first (switching failed bug fixes to `ROLE: debug`), then escalate to a higher-ranked evaluated model.
 5. **Verifiability gap**: Missing test infra → do not escalate; finish verifiable scope and report the gap.
 
 Rules:
@@ -89,10 +84,11 @@ Rules:
 ## Step 6. 3-Stage Evidence-Based Verification
 1. **Gate 1 — Mechanical Verification (Main Agent Directly; Physical Defense of Soft Guards)**
    - **Targeted Red-Green**: For bug fixes, auth/security, parsers, and config-merge logic, verify a failing regression test (Red) before confirming it passes after the fix (Green); avoid forcing blanket TDD on UI/prototypes.
-   - Run `node "$HOME/.t3-lite-orch/cli/bin/cli.mjs" verify --repo <root> --base <base> --owned <csv>` in the worker checkout to check owned-file scope across commits, index, and working tree, block deleted test files, surface test skip/focus warnings, and list changed test files. Add `--strict` to fail on added skip/focus test markers. Use `--ignore <csv>` only for exact unrelated file paths recorded as untracked before edits in that checkout. Owned, tracked, staged, and committed changes are still checked. Without the CLI, compare `git diff --name-only <base> HEAD` and `git status --porcelain --untracked-files=all` against `FILES YOU OWN` using the same pre-edit untracked list. Resolve out-of-scope edits before integration.
+   - Run `node "$HOME/.t3-lite-orch/cli/bin/cli.mjs" verify --repo <root> --base <base> --owned <csv>` in the worker checkout to check owned-file scope across commits, index, and working tree, block deleted test files, surface test skip/focus warnings, list changed test files, and report objective `diffStats` and `riskSignals` (informational signals that do not alter `ok` or exit code). Add `--strict` to fail on added skip/focus test markers. Use `--ignore <csv>` only for exact unrelated file paths recorded as untracked before edits in that checkout. Owned, tracked, staged, and committed changes are still checked. Without the CLI, compare `git diff --name-only <base> HEAD` and `git status --porcelain --untracked-files=all` against `FILES YOU OWN` using the same pre-edit untracked list. Resolve out-of-scope edits before integration.
    - For every file in `changedTestFiles`, the Lead inspects `git diff` directly to check for skipped/focused tests, weakened assertions, or hardcoded bypasses.
-   - Merge worktree branches sequentially (resolve conflicts semantically), then run tests/lint/build directly on the main agent to confirm `exit 0` → mark matching `C1..Cn` as `PASS`.
+   - Merge worktree branches sequentially (resolve conflicts semantically). For parallel worktree integrations, rerun `node "$HOME/.t3-lite-orch/cli/bin/cli.mjs" verify --repo <root> --base <base>` (without `--owned`, keeping any recorded `--ignore`) on the integrated checkout after merging so `diffStats` and `riskSignals` reflect the combined diff before evaluating Gate 2, then run tests/lint/build directly on the main agent to confirm `exit 0` → mark matching `C1..Cn` as `PASS`.
 2. **Gate 2 — Independent Review (Triggered per `Gate 2 Review` in `policy.md`)**
+   - **Trigger**: Follow `Gate 2 Review` in `policy.md`. Under `lead`, Gate 2 triggers when `verify` reports any `riskSignals`, when any unit retried (`Attempt >= 2`), or on user request; under `quality-first`, Gate 2 always runs for code changes.
    - Launch a fresh read-only `role: "review"` on a **T2 flagship model**. Prefer a different model family from the implementer when available, honoring `Tight-Quota` and `Avoid`. Give it the diff, `verify` output, and test evidence. Require `file:line` findings tagged `[BLOCKER]` (must fix) or `[NIT]` (non-blocking), and a `Verdict: SHIP | FIX-FIRST`.
    - On `FIX-FIRST`, delegate only `[BLOCKER]` fixes to a fresh implementation worker, rerun Gate 1, then launch a fresh independent re-review. Leave `[NIT]`s out of the blocker brief. Address them separately only when trivial or requested, honoring the scope gate.
    - Cap fix-and-re-review at **2 rounds**. If blockers remain, the Lead decides whether to intervene within the authorized scope or escalate to the user. Keep the ship gate closed while blockers remain.
