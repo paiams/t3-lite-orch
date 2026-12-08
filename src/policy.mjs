@@ -6,10 +6,10 @@ export const PRESETS = {
   lead: {
     id: 'lead',
     label: 'Lead Orchestrator',
-    description: 'Main sets goals and reviews decisions; delegate design, implementation, and review.',
-    scopeGate: 'Main sets goals, reviews delegated direction briefs, and coordinates integration. Delegate design, code edits, and review; handle only pure Q&A, policy edits, or trivial 1-2 line fixes directly.',
+    description: 'Main coordinates as Lead; signal-based design and diff-gated review.',
+    scopeGate: 'Main sets goals, reviews delegated direction briefs, and coordinates integration. Delegate design, code edits, and review; handle only pure Q&A, policy edits, mechanical Git/CLI, or trivial 1-2 line fixes directly.',
     effortPolicy: 'T0: low. T1: low–medium. T2 (design, complex implementation, review): medium–high. Escalate effort before switching models.',
-    reviewPolicy: 'Always delegate independent fresh-context review (prefer a different model family from the implementer) for code changes; separate BLOCKER vs NIT and cap fix loops at 2 rounds.',
+    reviewPolicy: 'Delegate independent fresh-context T2 review (prefer a different model family from the implementer) when verify reports any risk signal, after any retry (Attempt >= 2), or on user request; separate BLOCKER vs NIT and cap fix loops at 2 rounds.',
   },
   balanced: {
     id: 'balanced',
@@ -30,10 +30,10 @@ export const PRESETS = {
   'quality-first': {
     id: 'quality-first',
     label: 'Quality First',
-    description: 'Delegate early and verify changes independently.',
-    scopeGate: 'Delegate multi-file work early and verify with independent review.',
+    description: 'Clean Lead with always-on independent T2 review and higher reasoning effort.',
+    scopeGate: 'Main sets goals, reviews delegated direction briefs, and coordinates integration. Delegate design, code edits, and review; handle only pure Q&A, policy edits, or trivial 1-2 line fixes directly.',
     effortPolicy: 'T0: low. T1: medium. T2: high–xhigh. Allow max for the hardest tasks.',
-    reviewPolicy: 'Require independent T2 review for all non-trivial multi-file or behavior-changing edits.',
+    reviewPolicy: 'Always delegate independent fresh-context T2 review (prefer a different model family from the implementer) for code changes; separate BLOCKER vs NIT and cap fix loops at 2 rounds.',
   },
 }
 
