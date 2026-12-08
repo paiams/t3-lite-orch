@@ -64,7 +64,7 @@ test('resolves exact paths and basenames without ancestor bleed or unintended PO
   const policy = { ...custom, projects: {
     '/tmp/Work': { prefer: 'upper' },
     'C:/Work/repo/': { preset: 'quality-first' },
-    repo: { preset: 'balanced', avoid: 'fallback' },
+    repo: { preset: 'lead', avoid: 'fallback' },
   } }
   // Windows path matches exact path case-insensitively and resets preset-level custom rules
   assert.deepEqual(resolvePolicyForProject(policy, 'C:\\work\\repo'), { ...DEFAULT_POLICY, preset: 'quality-first' })
@@ -93,12 +93,12 @@ test('validates presets and host IDs and deduplicates the Gemini alias', () => {
   assert.deepEqual(normalizeHosts('gemini, codex, antigravity'), ['antigravity', 'codex'])
   assert.deepEqual(normalizeHosts('none'), [])
   assert.throws(() => normalizeHosts('unknown'), /host/i)
-  assert.deepEqual(normalizePolicy(), { preset: 'balanced', hosts: ['antigravity'], prefer: [], tightQuota: [], avoid: [] })
+  assert.deepEqual(normalizePolicy(), { preset: 'lead', hosts: ['antigravity'], prefer: [], tightQuota: [], avoid: [] })
   assert.deepEqual(normalizePolicy({
     preset: 'token-saver', hosts: 'gemini, codex, antigravity', prefer: 'codex/*', tightQuota: null, avoid: [' none '],
   }), { preset: 'token-saver', hosts: ['antigravity', 'codex'], prefer: ['codex/*'], tightQuota: [], avoid: [] })
-  assert.deepEqual(normalizePolicy({ hosts: [] }), { preset: 'balanced', hosts: [], prefer: [], tightQuota: [], avoid: [] })
-  assert.deepEqual(normalizePolicy({ hosts: 'none' }), { preset: 'balanced', hosts: [], prefer: [], tightQuota: [], avoid: [] })
+  assert.deepEqual(normalizePolicy({ hosts: [] }), { preset: 'lead', hosts: [], prefer: [], tightQuota: [], avoid: [] })
+  assert.deepEqual(normalizePolicy({ hosts: 'none' }), { preset: 'lead', hosts: [], prefer: [], tightQuota: [], avoid: [] })
   for (const preset of ['', 'unknown', 'constructor', null]) {
     assert.throws(() => normalizePolicy({ preset }), /preset/i)
   }
@@ -108,7 +108,7 @@ test('validates presets and host IDs and deduplicates the Gemini alias', () => {
 })
 
 test('renders deterministic policy markdown and parses edits with LF or CRLF', () => {
-  assert.deepEqual(Object.keys(PRESETS), ['balanced', 'token-saver', 'quality-first'])
+  assert.deepEqual(Object.keys(PRESETS), ['lead', 'balanced', 'token-saver', 'quality-first'])
   for (const [id, preset] of Object.entries(PRESETS)) {
     assert.equal(preset.id, id)
     assert.ok(preset.label && preset.description)
@@ -132,6 +132,10 @@ test('renders deterministic policy markdown and parses edits with LF or CRLF', (
     assert.equal(renderPolicyMd(parsePolicyMd(markdown)), markdown)
   }
   assert.deepEqual(parsePolicyMd('Notes\n  - Hosts : gemini\n'), DEFAULT_POLICY)
+  const project = setProjectOverride({ preset: 'balanced' }, 'example', { preset: 'lead' })
+  const projectMd = renderPolicyMd(project)
+  assert.match(projectMd, /example: preset=lead/)
+  assert.equal(resolvePolicyForProject(parsePolicyMd(projectMd), 'example').preset, 'lead')
   const customMd = renderPolicyMd({
     preset: 'balanced',
     hosts: ['antigravity'],

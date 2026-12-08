@@ -10,7 +10,7 @@ const usage = [
   'Usage: t3-lite-orch [install|config|sync|verify|doctor|uninstall] [options]',
   'Options:',
   '  --target-home PATH          Install/configure in a custom home directory',
-  '  --preset NAME               balanced | token-saver | quality-first',
+  '  --preset NAME               lead | balanced | token-saver | quality-first',
   '  --hosts LIST                Comma-separated hosts: antigravity,claude,codex',
   '  --prefer LIST               Comma-separated preferred models/providers (e.g. codex/*)',
   '  --tight-quota LIST          Comma-separated tight-quota models/providers',
