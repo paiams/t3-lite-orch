@@ -129,6 +129,7 @@ test('flags deleted test files across worktree, index, and commits while listing
   // Subdirectory invocation must resolve repository root and report exact test lists
   const result = verifyGate1({ repo: path.join(repo, 'src/nested'), base });
   assert.equal(result.ok, false);
+  assert.ok(result.riskSignals.includes('deleted-test-files'));
   assert.deepEqual(result.deletedTestFiles, [
     'spec/deleted.js',
     'tests/committed-del.test.mjs',
@@ -212,6 +213,7 @@ test('reports sorted warnings from each Git state and fails only in strict mode'
   const base = 'HEAD~1';
   const result = verify({ base });
   assert.equal(result.ok, true);
+  assert.ok(result.riskSignals.includes('test-warnings'));
   assert.deepEqual(result.testWarnings, expected);
   assert.match(result.summary, /, 4 test warnings$/);
   assert.equal(verify({ base, strict: true }).ok, false);
@@ -367,6 +369,13 @@ test('requires explicit untracked exclusions and still checks staged, committed,
   assert.match(cliRun.stdout, /Ignored untracked: \.serena\/project\.yml/);
   assert.match(cliRun.stdout, /Ignored untracked: \.vscode\/settings\.json/);
 
+  assert.match(cliRun.stdout, /Diff stats: 1 source \(\+1\/-1, 2 churn\), 0 test \(\+0\/-0\), 0 doc\r?\nRisk signals: none/);
+  const jsonRun = spawnSync(process.execPath, [cliPath, 'verify', '--repo', repo, '--ignore', '.serena,.vscode', '--json'], { encoding: 'utf8' });
+  assert.equal(jsonRun.status, 0, jsonRun.stderr);
+  const report = JSON.parse(jsonRun.stdout);
+  assert.equal(report.diffStats.sourceChurnLines, 2);
+  assert.deepEqual(report.riskSignals, []);
+
   // Staging .serena/ (e.g., via git add -A) must still fail out-of-scope
   rmSync(path.join(repo, '.vscode'), { recursive: true, force: true });
   git('add', '.serena/project.yml');
@@ -386,4 +395,56 @@ test('requires explicit untracked exclusions and still checks staged, committed,
   const modifiedTracked = verify({ ...options, base: trackedBase });
   assert.equal(modifiedTracked.ok, false);
   assert.deepEqual(modifiedTracked.outOfScope, ['.serena/project.yml']);
+});
+
+test('counts net changes once across commit, index and worktree', t => {
+  const { put, commit, git, verify } = fixture(t);
+  put('src/a.js', 'base\n');
+  commit();
+  put('src/a.js', 'committed\n');
+  commit();
+  put('src/a.js', 'staged\n');
+  git('add', '.');
+  put('src/a.js', 'worktree\nsecond\n');
+  put('tests/auth.js', 'check\r\n');
+  const result = verify({ base: 'HEAD~1' });
+  assert.deepEqual(result.diffStats, {
+    changedFiles: 2, sourceFiles: 1, testFiles: 1, docFiles: 0, sourceModules: ['src'],
+    sourceAddedLines: 2, sourceDeletedLines: 1, sourceChurnLines: 3, testAddedLines: 1, testDeletedLines: 0, binaryFiles: 0,
+  });
+  assert.deepEqual(result.riskSignals, []);
+});
+
+test('reports source thresholds, deleted paths, binary and test churn', t => {
+  const { repo, put, commit, verify } = fixture(t);
+  put('src/auth/a.ts', 'old\n');
+  put('tests/payment.ts', 'one\ntwo\n');
+  commit();
+  rmSync(path.join(repo, 'src/auth/a.ts'));
+  put('src/billing/b.ts', 'new\n'.repeat(79));
+  put('src/billing/image.bin', Buffer.from([1, 0]));
+  put('tests/payment.ts', 'one\n');
+  const result = verify();
+  assert.equal(result.ok, true);
+  assert.equal(result.diffStats.binaryFiles, 1);
+  assert.equal(result.diffStats.sourceChurnLines, 80);
+  assert.deepEqual(result.diffStats.sourceModules, ['src/auth', 'src/billing']);
+  assert.deepEqual(result.riskSignals, ['binary-code-change', 'deleted-source-files', 'high-risk-path:src/auth/a.ts',
+    'high-risk-path:src/billing/b.ts', 'high-risk-path:src/billing/image.bin', 'multi-module>=2', 'source-churn>=80',
+    'source-files>=3', 'test-net-deletion']);
+});
+
+test('distinguishes pure documentation, prompt files and delimited risk paths', t => {
+  const { put, verify } = fixture(t);
+  put('README.md', 'line\n'.repeat(199));
+  assert.deepEqual(verify().riskSignals, []);
+  put('README.md', 'line\n'.repeat(200));
+  assert.deepEqual(verify().riskSignals, ['large-doc-change>=200']);
+  const risky = ['SKILL.md', 'templates/demo.md', 'package.json', '.github/workflows/check.yml', 'refresh-jwt.ts'];
+  for (const file of [...risky, 'token-saver.js', 'tokenizer.js', 'design-tokens.js', 'tests/jwt.js']) put(file, 'line');
+  const { riskSignals, diffStats } = verify();
+  assert.deepEqual(riskSignals, [...risky.map(file => 'high-risk-path:' + file), 'multi-module>=2', 'source-files>=3'].sort());
+  assert.equal(diffStats.docFiles, 1);
+  assert.equal(diffStats.sourceFiles, 8);
+  assert.deepEqual(diffStats.sourceModules, ['.', '.github', 'templates']);
 });
