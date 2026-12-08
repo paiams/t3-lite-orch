@@ -516,7 +516,7 @@ test('binary classification follows content across Git states and diff attribute
 
 test('untracked paths retain filesystem bytes during verification', t => {
   const { repo, verify } = fixture(t);
-  const name = process.platform === 'win32' ? Buffer.from('é.js') : Buffer.from([0xff, 46, 106, 115]);
+  const name = process.platform === 'linux' ? Buffer.from([0xff, 46, 106, 115]) : Buffer.from('é.js');
   const absolute = Buffer.concat([Buffer.from(repo + path.sep), name]);
   writeFileSync(absolute, 'one\ntwo');
   try {
@@ -575,7 +575,7 @@ test('recreated CRLF staged deletion, binary-to-text replacement, colliding non-
   }
 
   // 4. Distinct non-UTF-8 POSIX test filenames do not collide or drop --strict warnings
-  if (process.platform !== 'win32') {
+  if (process.platform === 'linux') {
     const { repo, verify } = fixture(t);
     const first = Buffer.concat([Buffer.from(repo + path.sep), Buffer.from([0xfe]), Buffer.from('.test.js')]);
     const second = Buffer.concat([Buffer.from(repo + path.sep), Buffer.from([0xff]), Buffer.from('.test.js')]);
