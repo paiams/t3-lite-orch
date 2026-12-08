@@ -175,8 +175,6 @@ function scanWarnings(file, hunks) {
   return warningRules.flatMap(([rule], i) => [...matches[i]].sort().map(snippet => ({ file, rule, snippet })));
 }
 
-export const DEFAULT_IGNORED_UNTRACKED = ['.serena'];
-
 export function verifyGate1({ repo = process.cwd(), base = null, owned, ignore, strict = false } = {}) {
   const runGit = (cwd, ...args) => execFileSync('git', ['--literal-pathspecs', ...args], {
     cwd, encoding: 'utf8', input: '', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 128 * 1024 * 1024,
@@ -208,10 +206,8 @@ export function verifyGate1({ repo = process.cwd(), base = null, owned, ignore, 
     ? (Array.isArray(owned) ? owned : String(owned).split(','))
       .map(value => normalizeOwned(value, repoRoot)).filter(Boolean).map(owner)
     : [];
-  const ignoreMatchers = [
-    ...DEFAULT_IGNORED_UNTRACKED,
-    ...(ignore === undefined || ignore === null ? [] : (Array.isArray(ignore) ? ignore : String(ignore).split(','))),
-  ].map(value => normalizeOwned(value, repoRoot)).filter(Boolean).map(owner);
+  const ignoreMatchers = (Array.isArray(ignore) ? ignore : String(ignore ?? '').split(','))
+    .map(value => normalizeOwned(value, repoRoot)).filter(Boolean).map(owner);
   const untracked = new Set();
   const ignoredUntrackedSet = new Set();
   for (const file of git('ls-files', '--others', '--exclude-standard', '-z').split('\0').filter(Boolean)) {
