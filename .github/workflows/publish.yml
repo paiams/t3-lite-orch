@@ -1,0 +1,77 @@
+name: Publish to npm
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Run tests and npm publish --dry-run without publishing
+        type: boolean
+        default: true
+
+concurrency:
+  group: npm-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Run tests
+        run: npm test
+
+      - name: Verify release version and resolve dist-tag
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          IS_PRERELEASE: ${{ github.event.release.prerelease }}
+        run: |
+          PKG_VERSION="$(node -p "require('./package.json').version")"
+          echo "version=$PKG_VERSION" >> "$GITHUB_OUTPUT"
+
+          if [ "$EVENT_NAME" = "release" ]; then
+            if [ "${RELEASE_TAG#v}" != "$PKG_VERSION" ]; then
+              echo "::error::Release tag ($RELEASE_TAG) does not match package.json version ($PKG_VERSION)"
+              exit 1
+            fi
+          fi
+
+          if [ "$IS_PRERELEASE" = "true" ] || [[ "$PKG_VERSION" == *-* ]]; then
+            echo "dist_tag=next" >> "$GITHUB_OUTPUT"
+          else
+            echo "dist_tag=latest" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Preview package tarball
+        run: npm pack --dry-run
+
+      - name: Publish to npm
+        env:
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+          DIST_TAG: ${{ steps.meta.outputs.dist_tag }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          npm --version
+          if [ "$DRY_RUN" = "true" ]; then
+            npm publish --dry-run --access public --tag "$DIST_TAG"
+            exit 0
+          fi
+
+          # Support either npm Trusted Publishing (OIDC, no NPM_TOKEN needed) or NPM_TOKEN secret.
+          if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
+            npm config set //registry.npmjs.org/:_authToken "${NODE_AUTH_TOKEN}" --location=user
+          fi
+
+          npm publish --provenance --access public --tag "$DIST_TAG"
