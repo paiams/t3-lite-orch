@@ -1,5 +1,6 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 const isWin = process.platform === 'win32';
@@ -180,26 +181,94 @@ const riskWord = /(?:^|[\/._-])(?:auth|oauth|jwt|security|crypto|secrets?|permis
 const riskManifest = /^\.github\/workflows\/|(?:^|\/)(?:Dockerfile(?:\.[^/]+)?|docker-compose[^/]*\.ya?ml|install\.[^/]+|package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|Cargo\.toml|pyproject\.toml|go\.mod|requirements[^/]*\.txt)$/i;
 const sourceRoots = new Set('src lib app apps packages pkg cmd internal services modules templates'.split(' '));
 
-function summarizeChanges(changedFiles, deleted, numstat, untracked, repoRoot, untrackedTests) {
+function* nulFields(bytes) {
+  let start = 0;
+  for (let end; (end = bytes.indexOf(0, start)) !== -1; start = end + 1) {
+    yield bytes.subarray(start, end);
+  }
+}
+
+function worktreeStat(absolute, rootLength, checkParents) {
+  // A deleted directory may have been replaced by a link outside the worktree.
+  if (checkParents) {
+    for (let slash = absolute.indexOf(47, rootLength); slash !== -1; slash = absolute.indexOf(47, slash + 1)) {
+      if (!fs.lstatSync(absolute.subarray(0, slash), { throwIfNoEntry: false })?.isDirectory()) return;
+    }
+  }
+  return fs.lstatSync(absolute, { throwIfNoEntry: false });
+}
+
+function fileBytes(absolute, stat, prefixOnly) {
+  if (stat?.isSymbolicLink()) return fs.readlinkSync(absolute, { encoding: 'buffer' });
+  if (!stat?.isFile()) return null;
+  if (!prefixOnly) return fs.readFileSync(absolute);
+  const fd = fs.openSync(absolute, 'r');
+  try {
+    const prefix = Buffer.alloc(8192);
+    return prefix.subarray(0, fs.readSync(fd, prefix));
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function lineCount(bytes) {
+  let count = bytes.length && bytes.at(-1) !== 10 ? 1 : 0;
+  for (const byte of bytes) if (byte === 10) count++;
+  return count;
+}
+
+function netTextLines(before, after) {
+  if (before.equals(after)) return { added: 0, removed: 0 };
+  if (!before.length) return { added: lineCount(after), removed: 0 };
+  if (!after.length) return { added: 0, removed: lineCount(before) };
+  const dir = fs.mkdtempSync(path.join(tmpdir(), 'verify-diff-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'before'), before, { mode: 0o600 });
+    const diff = spawnSync('git', ['-c', 'core.autocrlf=false', 'diff', '--no-index', '--text', '--numstat',
+      '--no-ext-diff', '--no-textconv', '--', 'before', '-'], { cwd: dir, input: after, encoding: 'utf8' });
+    if (diff.error) throw diff.error;
+    if (diff.status === 0) return { added: 0, removed: 0 };
+    const match = /^(\d+)\t(\d+)\t/.exec(diff.stdout);
+    if (diff.status !== 1 || !match) throw new Error('git diff --no-index failed: ' + diff.stderr);
+    return { added: Number(match[1]), removed: Number(match[2]) };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function collectLineStats(changedFiles, net, numstat, untracked, repoRoot, gitBytes) {
   const lines = new Map();
   for (const record of numstat.split('\0').filter(Boolean)) {
     const [, added, removed, file] = /^(\d+|-)\t(\d+|-)\t(.*)$/s.exec(record);
-    lines.set(file, { added: Number(added) || 0, removed: Number(removed) || 0, binary: added === '-' });
+    lines.set(file, { added: Number(added), removed: Number(removed) });
   }
 
-  for (const file of untracked) {
-    const absolute = path.join(repoRoot, file);
-    const stat = fs.lstatSync(absolute);
-    if (!stat.isFile() && !stat.isSymbolicLink()) continue;
-    const bytes = stat.isSymbolicLink() ? fs.readlinkSync(absolute, { encoding: 'buffer' }) : fs.readFileSync(absolute);
-    const binary = bytes.subarray(0, 8192).includes(0);
-    const content = !binary || (stat.isFile() && isTestFile(file)) ? bytes.toString() : '';
-    if (stat.isFile() && isTestFile(file)) untrackedTests.set(file, content);
-    const added = binary || !content.length ? 0 : content.replace(/\r?\n$/, '').split(/\r?\n/).length;
+  const deleted = new Set();
+  const untrackedTests = new Map();
+  const root = Buffer.from(repoRoot + path.sep);
+  for (const file of changedFiles) {
+    const record = net.get(file);
+    const raw = untracked.get(file) ?? record?.raw;
+    if (!raw) continue;
+    const absolute = Buffer.concat([root, raw]);
+    const stat = worktreeStat(absolute, root.length, record?.status === 'D' && !untracked.has(file));
+    if (record?.status === 'D' && !stat?.isFile() && !stat?.isSymbolicLink()) deleted.add(file);
+    if (record?.mode === '160000' || (stat?.isDirectory() && !deleted.has(file))) continue;
     const prior = lines.get(file);
-    lines.set(file, { added, removed: prior?.removed ?? 0, binary: binary || !!prior?.binary });
+    const recount = untracked.has(file) || Number.isNaN(prior?.added) || (record?.status === 'D' && !deleted.has(file));
+    const after = fileBytes(absolute, stat, !recount);
+    const baseBytes = () => record && record.mode !== '000000' ? gitBytes('cat-file', 'blob', record.oid) : Buffer.alloc(0);
+    const deletedBytes = after === null ? baseBytes() : null;
+    const binary = (after ?? deletedBytes).subarray(0, 8192).includes(0);
+    if (untracked.has(file) && stat?.isFile() && isTestFile(file)) untrackedTests.set(file, after.toString());
+    if (binary) lines.set(file, { added: 0, removed: 0, binary });
+    else if (recount) lines.set(file, netTextLines(deletedBytes ?? baseBytes(), after ?? Buffer.alloc(0)));
   }
 
+  return { lines, deleted, untrackedTests };
+}
+
+function summarizeChanges(changedFiles, deleted, lines) {
   const diffStats = {
     changedFiles: changedFiles.length, sourceFiles: 0, testFiles: 0, docFiles: 0, sourceModules: [],
     sourceAddedLines: 0, sourceDeletedLines: 0, sourceChurnLines: 0, testAddedLines: 0, testDeletedLines: 0, binaryFiles: 0,
@@ -209,6 +278,7 @@ function summarizeChanges(changedFiles, deleted, numstat, untracked, repoRoot, u
   let docChurn = 0;
   for (const file of changedFiles) {
     const { added = 0, removed = 0, binary = false } = lines.get(file) ?? {};
+    if (testPath.test(file) && nonCodeFixture.test(file)) continue;
     if (isTestFile(file)) {
       diffStats.testFiles++;
       diffStats.testAddedLines += added;
@@ -243,10 +313,11 @@ function summarizeChanges(changedFiles, deleted, numstat, untracked, repoRoot, u
 
 export function verifyGate1({ repo = process.cwd(), base = null, owned, ignore, strict = false } = {}) {
   const runGit = (cwd, ...args) => execFileSync('git', ['--literal-pathspecs', ...args], {
-    cwd, encoding: 'utf8', input: '', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 128 * 1024 * 1024,
+    cwd, input: '', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 128 * 1024 * 1024,
   });
-  const repoRoot = fs.realpathSync.native(runGit(path.resolve(repo), 'rev-parse', '--show-toplevel').replace(/\r?\n$/, ''));
-  const git = (...args) => runGit(repoRoot, ...args);
+  const repoRoot = fs.realpathSync.native(runGit(path.resolve(repo), 'rev-parse', '--show-toplevel').toString().replace(/\r?\n$/, ''));
+  const gitBytes = (...args) => runGit(repoRoot, ...args);
+  const git = (...args) => gitBytes(...args).toString();
   const resolve = ref => git('rev-parse', '--verify', '--end-of-options', ref + '^{commit}').trim();
   let head;
   try { head = resolve('HEAD'); } catch { /* A new repository has no HEAD yet. */ }
@@ -254,11 +325,14 @@ export function verifyGate1({ repo = process.cwd(), base = null, owned, ignore, 
   const changed = new Set();
   const deleted = new Set();
 
+  const net = new Map();
   function collect(...args) {
-    const fields = git('diff', '--name-status', '-z', '--no-ext-diff', '--no-textconv', '--no-renames', ...args, '--').split('\0');
+    const fields = [...nulFields(gitBytes('diff', '--raw', '--no-abbrev', '-z', '--no-ext-diff', '--no-textconv', '--no-renames', ...args, '--'))];
     for (let i = 0; i + 1 < fields.length; i += 2) {
-      const status = fields[i];
-      const file = fields[i + 1];
+      const [mode, , oid, , status] = fields[i].toString().slice(1).split(' ');
+      const raw = fields[i + 1];
+      const file = raw.toString();
+      if (args.length === 1 && args[0] === revision) net.set(file, { raw, mode, oid, status });
       changed.add(file);
       if (status === 'D') deleted.add(file);
     }
@@ -274,15 +348,16 @@ export function verifyGate1({ repo = process.cwd(), base = null, owned, ignore, 
     : [];
   const ignoreMatchers = (Array.isArray(ignore) ? ignore : String(ignore ?? '').split(','))
     .map(value => normalizeOwned(value, repoRoot)).filter(Boolean).map(owner);
-  const untracked = new Set();
+  const untracked = new Map();
   const ignoredUntrackedSet = new Set();
-  for (const file of git('ls-files', '--others', '--exclude-standard', '-z').split('\0').filter(Boolean)) {
+  for (const raw of nulFields(gitBytes('ls-files', '--others', '--exclude-standard', '-z'))) {
+    const file = raw.toString();
     const isExplicitlyOwned = hasOwnedFilter && owners.some(matches => matches(file));
     if (!changed.has(file) && !isExplicitlyOwned && ignoreMatchers.some(matches => matches(file))) {
       ignoredUntrackedSet.add(file);
       continue;
     }
-    untracked.add(file);
+    untracked.set(file, raw);
     changed.add(file);
   }
 
@@ -292,9 +367,10 @@ export function verifyGate1({ repo = process.cwd(), base = null, owned, ignore, 
   const changedTestFiles = changedFiles.filter(isTestFile);
   const deletedTestFiles = changedTestFiles.filter(file => deleted.has(file));
 
-  const untrackedTests = new Map();
   const numstat = git('diff', '--numstat', '-z', '--no-ext-diff', '--no-textconv', '--no-renames', revision, '--');
-  const { diffStats, signals } = summarizeChanges(changedFiles, deleted, numstat, untracked, repoRoot, untrackedTests);
+  const stats = collectLineStats(changedFiles, net, numstat, untracked, repoRoot, gitBytes);
+  const { untrackedTests } = stats;
+  const { diffStats, signals } = summarizeChanges(changedFiles, stats.deleted, stats.lines);
   const testWarnings = changedTestFiles.filter(file => !deleted.has(file)).flatMap(file => {
     const hunks = comparisons.flatMap(args =>
       parseDiffHunks(git('diff', '-U10', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', ...args, '--', file)));

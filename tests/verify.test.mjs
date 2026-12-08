@@ -448,3 +448,83 @@ test('distinguishes pure documentation, prompt files and delimited risk paths', 
   assert.equal(diffStats.sourceFiles, 8);
   assert.deepEqual(diffStats.sourceModules, ['.', '.github', 'templates']);
 });
+
+test('recreated staged deletions use net source churn and preserve deleted test warnings', t => {
+  const { git, put, commit, verify } = fixture(t);
+  const source = 'src/main.js';
+  const spec = 'tests/main.js';
+  const original = Array.from({ length: 40 }, (_, i) => i + '\n').join('');
+  put(source, original);
+  put(spec, 'test(fn);\n');
+  commit();
+  git('rm', source, spec);
+  put(source, original);
+  put(spec, 'test(fn);\n');
+  const identical = verify();
+  assert.equal(identical.diffStats.sourceChurnLines, 0);
+  assert.deepEqual(identical.riskSignals, ['deleted-test-files']);
+  assert.deepEqual(identical.deletedTestFiles, [spec]);
+
+  put(source, original.replace('19\n', 'updated\nextra\n'));
+  const modified = verify();
+  assert.equal(modified.diffStats.sourceAddedLines, 2);
+  assert.equal(modified.diffStats.sourceDeletedLines, 1);
+  assert.deepEqual(modified.riskSignals, ['deleted-test-files']);
+});
+
+test('test fixtures stay outside code and path risk counts even when deleted', t => {
+  const { repo, put, commit, verify } = fixture(t);
+  const file = 'tests/auth/fixtures/response.json';
+  put(file, '{}\n');
+  const check = () => {
+    const result = verify();
+    assert.deepEqual(result.changedFiles, [file]);
+    assert.deepEqual(result.changedTestFiles, []);
+    assert.deepEqual(result.diffStats.sourceModules, []);
+    assert.equal(result.diffStats.sourceFiles, 0);
+    assert.equal(result.diffStats.sourceChurnLines, 0);
+    assert.deepEqual(result.riskSignals, []);
+  };
+  check();
+  commit();
+  rmSync(path.join(repo, file));
+  check();
+});
+
+test('binary classification follows content across Git states and diff attributes', t => {
+  const { git, put, commit, verify } = fixture(t);
+  put('.gitattributes', '*.data -diff\n*.raw diff\n');
+  commit();
+  const base = git('rev-parse', 'HEAD').toString().trim();
+  put('text.data', 'one\ntwo\n');
+  put('binary.raw', Buffer.from([1, 0, 2]));
+  const check = (added, removed, deleted = false, revision = base) => {
+    const { diffStats, riskSignals } = verify({ base: revision });
+    assert.equal(diffStats.sourceAddedLines, added);
+    assert.equal(diffStats.sourceDeletedLines, removed);
+    assert.equal(diffStats.binaryFiles, 1);
+    assert.deepEqual(riskSignals, deleted ? ['binary-code-change', 'deleted-source-files'] : ['binary-code-change']);
+  };
+  check(2, 0);
+  git('add', '.');
+  check(2, 0);
+  commit();
+  check(2, 0);
+  git('rm', 'text.data', 'binary.raw');
+  check(0, 2, true, 'HEAD');
+});
+
+test('untracked paths retain filesystem bytes during verification', t => {
+  const { repo, verify } = fixture(t);
+  const name = process.platform === 'win32' ? Buffer.from('é.js') : Buffer.from([0xff, 46, 106, 115]);
+  const absolute = Buffer.concat([Buffer.from(repo + path.sep), name]);
+  writeFileSync(absolute, 'one\ntwo');
+  try {
+    const result = verify();
+    assert.deepEqual(result.changedFiles, [name.toString()]);
+    assert.equal(result.diffStats.sourceAddedLines, 2);
+    assert.deepEqual(verify({ ignore: '*' }).ignoredUntracked, [name.toString()]);
+  } finally {
+    rmSync(absolute);
+  }
+});
