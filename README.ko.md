@@ -34,13 +34,13 @@ npx t3-lite-orch install
 T3 Code가 제공하는 멀티 하네스, 작업 위임, Git worktree 위에 **t3-lite-orch**가 **리드 오케스트레이터(Lead Orchestrator)** 워크플로(기본 프리셋 `lead`), 자동 모델 라우팅, 검증 기준을 더해 여러 모델이 일관되게 협업하도록 만듭니다.
 
 - **리드 오케스트레이터 중심 조율.**<br>
-  메인 에이전트가 리드이자 코디네이터로 동작합니다. 목표와 완료 기준을 세우고, 위임한 방향·설계 브리프(`ROLE: design`)를 검토해 최종 결정을 내린 뒤, 코드·테스트 구현을 위임하고 독립 리뷰어(`ROLE: review`)의 검토를 거쳐 최종 통합까지 조율합니다.
+  메인 에이전트가 리드이자 코디네이터로 동작합니다. 목표와 완료 기준을 세우고, 설계 결정이 필요할 때 방향·설계 브리프(`ROLE: design`)를 위임·검토해 최종 결정을 내린 뒤, 코드·테스트 구현을 위임하고 위험 신호나 정책 기준에 따라 독립 리뷰어(`ROLE: review`)의 검토를 거쳐 최종 통합까지 조율합니다.
 
 - **연결된 구독 안에서 자동으로 모델 배분.**<br>
-  매번 모델을 고르거나 단순 작업에 아껴야 할 쿼터를 쓸 필요가 없습니다. 사용 가능 여부와 이전 실행 결과를 바탕으로 Antigravity, Claude Code, Codex에 작업을 자동 배분하고, 쿼터 한도나 장애가 나면 다른 모델로 자동 전환합니다. 기본 프리셋은 `lead`이며, 메인 에이전트가 직접 맡을 작업 비중을 조절하고 싶을 때 `balanced`, `token-saver`, `quality-first`도 그대로 쓸 수 있습니다.
+  매번 모델을 고르거나 단순 작업에 아껴야 할 쿼터를 쓸 필요가 없습니다. 사용 가능 여부와 이전 실행 결과를 바탕으로 Antigravity, Claude Code, Codex에 작업을 자동 배분하고, 쿼터 한도나 장애가 나면 다른 모델로 자동 전환합니다. 기본 프리셋인 `lead`는 신호 기반 설계와 diff 기반 리뷰를 수행하며, 모든 코드 변경에 상시 독립 리뷰와 높은 effort를 적용하는 `quality-first`, 단순 수정을 메인에서 더 직접 처리하는 `balanced`·`token-saver`도 선택할 수 있습니다.
 
 - **충돌과 이탈을 막는 안전한 병렬 작업.**<br>
-  독립된 구현 작업은 담당 파일이 겹치지 않게 나눠 Git worktree로 병렬 실행합니다. 통합 전에 `verify`로 담당 범위 밖 수정이나 테스트 삭제 여부를 자동으로 걸러냅니다.
+  독립된 구현 작업은 담당 파일이 겹치지 않게 나눠 Git worktree로 병렬 실행합니다. 통합 전에 `verify`로 담당 범위 밖 수정이나 테스트 삭제 여부를 자동으로 걸러내고 변경 규모와 위험 신호를 함께 집계합니다.
 
 - **완료 보고 전에 독립 리뷰와 실제 검증.**<br>
   “완료했습니다”라는 말만 믿지 않고, 새 컨텍스트의 독립 리뷰어(`ROLE: review`)가 `BLOCKER`와 `NIT`를 구분해 교차 검토하고(수정 라운드 최대 2회), 메인 리드가 테스트 diff와 검사를 직접 확인한 뒤 통합합니다.
@@ -80,7 +80,7 @@ npx t3-lite-orch doctor             # 설치 상태 확인
 
 T3 Code 채팅에서 `~/.t3-lite-orch/cache/policy.md`를 바꿀 수 있습니다. “Codex에서만 오케스트레이터 꺼줘” 또는 “오케스트레이션 전부 멈춰줘(`Hosts: none`)”라고 말해 보세요. 하네스 구성이 바뀌면 에이전트가 `sync`를 실행해 반영합니다. 상태나 모델 평가표를 요청하면 현재 정책, 모델 등급, 최근 실행 결과를 볼 수 있습니다.
 
-프리셋(기본값 `lead`, 메인 에이전트 직접 수행 비중을 조절하는 `balanced`, `token-saver`, `quality-first`)은 작업 위임 범위, 추론 effort 상한, 독립 리뷰 기준을 정합니다. 모델은 `Prefer`, `Tight-Quota`, `Avoid`로 조정할 수 있습니다. 프로젝트별 설정은 `config --repo <경로-또는-이름>`으로 관리하거나 `policy.md`의 `## Project Overrides` 아래에 `- my-repo: preset=quality-first, prefer=codex/*|antigravity/gemini-*`처럼 추가합니다. 연결된 Git worktree는 자체 경로나 이름에 맞는 설정이 있으면 우선 적용하고, 없으면 원본 checkout의 정책을 따릅니다.
+프리셋은 작업 위임 범위, 추론 effort 상한, Gate 2 독립 리뷰 조건을 정합니다: `lead`(기본값: 신호 기반 설계와 `verify`의 `riskSignals`·재시도 여부에 따른 diff 기반 리뷰), `quality-first`(모든 코드 변경에 상시 독립 T2 리뷰와 높은 effort 적용), `balanced`(표준 라우팅, 1~2개 파일 단순 수정 직접 수행), `token-saver`(낮은 effort와 최대 3개 소규모 파일 직접 수정). 모델은 `Prefer`, `Tight-Quota`, `Avoid`로 조정할 수 있습니다. 프로젝트별 설정은 `config --repo <경로-또는-이름>`으로 관리하거나 `policy.md`의 `## Project Overrides` 아래에 `- my-repo: preset=quality-first, prefer=codex/*|antigravity/gemini-*`처럼 추가합니다. 연결된 Git worktree는 자체 경로나 이름에 맞는 설정이 있으면 우선 적용하고, 없으면 원본 checkout의 정책을 따릅니다.
 
 ```sh
 node bin/cli.mjs config
@@ -95,10 +95,10 @@ node bin/cli.mjs config --repo . --unset
 
 ### 위임과 검증
 
-- 기본 `lead` 프리셋에서 메인 에이전트는 전체 흐름을 조율합니다: 목표·완료 기준 수립 → 방향·설계 브리프 위임(`ROLE: design`) 및 메인 검토·최종 결정 → 코드·테스트 구현 위임(독립 작업은 병렬 worktree) → 새 컨텍스트 독립 리뷰 위임(`ROLE: review`, `BLOCKER`/`NIT` 분류 및 수정 라운드 최대 2회) → 최종 검증 및 통합 조율.
+- 기본 `lead` 프리셋에서 메인 에이전트는 전체 흐름을 조율합니다: 목표·완료 기준 수립 → 방향·설계 브리프 위임(`ROLE: design`, 접근 방식과 대상 파일이 명확하면 생략) 및 메인 검토·최종 결정 → 코드·테스트 구현 위임(독립 작업은 병렬 worktree) → diff 기반 새 컨텍스트 독립 리뷰(`ROLE: review`, `verify`의 `riskSignals`·재시도 발생·사용자 요청 시 실행하며 `quality-first`에서는 코드 변경마다 상시 실행, `BLOCKER`/`NIT` 분류 및 수정 라운드 최대 2회) → 최종 검증 및 통합 조율.
 - 같은 프로바이더와 설정으로 처리할 단순 작업에는 네이티브 서브에이전트를 쓸 수 있습니다. 모델·옵션 지정, 다른 프로바이더 호출, worktree 격리, 백그라운드 실행, 독립 리뷰에는 `delegate_task`를 씁니다.
 - 모델 역량은 `T0`(경량), `T1`(표준), `T2`(설계·고난도 작업·리뷰용 최상위), `T3`(목표 설정·의사결정 검토·통합을 맡는 메인 리드 오케스트레이터)로 나눕니다. 평가 기록이 없는 모델은 `T1`부터 시작합니다. 자세한 평가·보정 방식은 [라우팅 가이드](templates/orchestrator-skill/references/routing-guide.md)에 있습니다.
-- `ROLE: debug` 워커는 버그를 최소 입력으로 재현하고 호출 경로를 추적한 뒤 가설을 하나씩 검증합니다. 가설이 두 번 빗나가면 `BLOCKED`로 보고합니다. 3단계 검증 절차는 [오케스트레이터 스킬](templates/orchestrator-skill/SKILL.md)에 있습니다.
+- 구현 워커가 담당 범위 밖 의존성이나 인터페이스 충돌로 `BLOCKED`를 반환하면 재위임 전에 `ROLE: design`으로 격상하고, 버그 수정이 실패하면 무작정 패치를 반복하는 대신 더 높은 effort의 `ROLE: debug`(최소 입력 재현, 호출 경로 추적, 단일 가설 검증 후 두 번 실패 시 `BLOCKED` 보고)로 전환합니다. 3단계 검증 절차는 [오케스트레이터 스킬](templates/orchestrator-skill/SKILL.md)에 있습니다.
 
 ### CLI 레퍼런스
 
@@ -107,7 +107,7 @@ node bin/cli.mjs install [options]     # 공용 저장소·정책·선택 하네
 node bin/cli.mjs config [options]      # 화살표 UI 또는 플래그로 정책/하네스 변경
 node bin/cli.mjs doctor                # 공용 저장소·정책·드리프트·하네스 마커·스킬·T3 감지 상태 진단
 node "$HOME/.t3-lite-orch/cli/bin/cli.mjs" sync  # policy.md의 Hosts 적용 (POSIX·PowerShell 공용)
-node "$HOME/.t3-lite-orch/cli/bin/cli.mjs" verify --repo <root> --base <base> --owned <csv> [--strict] [--json]
+node "$HOME/.t3-lite-orch/cli/bin/cli.mjs" verify --repo <root> --base <base> [--owned <csv>] [--ignore <csv>] [--strict] [--json]
 node bin/cli.mjs uninstall [--force]   # 하네스 마커·스킬 제거 (--force 시 ~/.t3-lite-orch 캐시까지 삭제)
 ```
 
@@ -115,7 +115,8 @@ node bin/cli.mjs uninstall [--force]   # 하네스 마커·스킬 제거 (--forc
 |---|---|
 | `--repo <root>` | Git 저장소 경로(`verify`·`config`) 또는 프로젝트 이름(`config`) |
 | `--base <ref>` | 비교 기준 Git 리비전 |
-| `--owned <csv>` | 쉼표로 구분한 담당 파일 경로 |
+| `--owned <csv>` | 쉼표로 구분한 담당 파일 경로 (생략 시 전체 통합 diff 검사) |
+| `--ignore <csv>` | 검증에서 제외할 기존 미추적 파일 경로 |
 | `--strict` | 테스트 skip/focus 마커 경고가 발견되면 `verify`를 실패 처리 |
 | `--json` | 검증 결과를 JSON으로 출력 |
 | `--preset <name>` | `lead` \| `balanced` \| `token-saver` \| `quality-first` |
@@ -135,7 +136,7 @@ node bin/cli.mjs uninstall [--force]   # 하네스 마커·스킬 제거 (--forc
 
 ### 설치되는 경로
 
-- `~/.t3-lite-orch/cli/` — 에이전트용 CLI(`sync`, `config`, `verify`, `doctor`). `verify`는 커밋, 스테이징 영역, 작업 트리에서 담당 범위 밖의 변경이나 삭제된 테스트 파일을 찾으면 실패 처리하고, 추가된 테스트 skip/focus 마커를 경고로 보고(`--strict` 시 실패 처리)합니다. 수정한 테스트 파일 목록은 메인 에이전트가 `git diff`로 검토합니다. `doctor`는 설치된 CLI·공용 스킬·하네스 마커/복사본 드리프트, 깨진 심볼릭 링크, 비활성 호스트의 잔여 항목까지 진단합니다.
+- `~/.t3-lite-orch/cli/` — 에이전트용 CLI(`sync`, `config`, `verify`, `doctor`). Gate 1 `verify`는 커밋, 스테이징 영역, 작업 트리에서 담당 범위 밖의 변경이나 삭제된 테스트 파일을 찾으면 실패 처리하고, 추가된 테스트 skip/focus 마커를 경고로 보고(`--strict` 시 실패 처리)하며, 메인 에이전트가 `git diff`를 직접 검토할 수정된 테스트 파일 목록과 Gate 2 리뷰 판단을 위한 객관적 `diffStats` 및 `riskSignals`(`ok` 결과나 종료 코드에는 영향을 주지 않는 중립 신호)를 함께 출력합니다. `doctor`는 설치된 CLI·공용 스킬·하네스 마커/복사본 드리프트, 깨진 심볼릭 링크, 비활성 호스트의 잔여 항목까지 진단합니다.
 - `~/.t3-lite-orch/skills/t3-autonomous-orchestrator/` — 단일 원본 (`SKILL.md`, `references/routing-guide.md`, `references/brief-templates.md`)
 - `~/.t3-lite-orch/cache/` — `policy.md`, `models.md` (30일 TTL), `outcomes.md` (최대 40행)
 - 선택한 하네스 진입점 (비파괴 마커 블록 + 스킬 단위 링크/복사, 다른 로컬 스킬 무접촉):
