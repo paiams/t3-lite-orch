@@ -528,3 +528,67 @@ test('untracked paths retain filesystem bytes during verification', t => {
     rmSync(absolute);
   }
 });
+
+test('recreated CRLF staged deletion, binary-to-text replacement, colliding non-UTF-8 tests, and external junction stay accurate', t => {
+  // 1. Recreated CRLF file after staged deletion respects repo autocrlf normalization
+  {
+    const { git, put, commit, verify } = fixture(t);
+    git('config', 'core.autocrlf', 'true');
+    const crlf = Array.from({ length: 40 }, (_, i) => `line ${i}\r\n`).join('');
+    put('src/crlf.js', crlf);
+    commit();
+    git('rm', 'src/crlf.js');
+    put('src/crlf.js', crlf);
+    const res = verify();
+    assert.equal(res.diffStats.sourceChurnLines, 0);
+    assert.deepEqual(res.riskSignals, []);
+  }
+
+  // 2. Replacing a binary file with plain text keeps binary-code-change without crashing
+  {
+    const { put, commit, verify } = fixture(t);
+    put('.gitattributes', '*.raw diff\n');
+    put('src/blob.bin', Buffer.from([1, 0, 2, 3]));
+    put('src/attr.raw', Buffer.from([4, 0, 5, 6]));
+    commit();
+    put('src/blob.bin', 'now plain text\n');
+    put('src/attr.raw', 'also plain text\n');
+    const res = verify();
+    assert.equal(res.ok, true);
+    assert.equal(res.diffStats.binaryFiles, 2);
+    assert.ok(res.riskSignals.includes('binary-code-change'));
+  }
+
+  // 3. External junction replacing a tracked directory does not read outside the worktree
+  {
+    const { repo, put, commit, verify } = fixture(t);
+    put('src/sub/file.js', 'inside\n');
+    commit();
+    const outside = mkdtempSync(path.join(tmpdir(), 'gate1-outside-'));
+    t.after(() => rmSync(outside, { recursive: true, force: true }));
+    writeFileSync(path.join(outside, 'file.js'), 'external\n'.repeat(100));
+    rmSync(path.join(repo, 'src/sub'), { recursive: true, force: true });
+    symlinkSync(outside, path.join(repo, 'src/sub'), 'junction');
+    const res = verify();
+    assert.ok(res.diffStats.sourceChurnLines <= (process.platform === 'win32' ? 0 : 1));
+    assert.ok(!res.riskSignals.includes('source-churn>=80'));
+  }
+
+  // 4. Distinct non-UTF-8 POSIX test filenames do not collide or drop --strict warnings
+  if (process.platform !== 'win32') {
+    const { repo, verify } = fixture(t);
+    const first = Buffer.concat([Buffer.from(repo + path.sep), Buffer.from([0xfe]), Buffer.from('.test.js')]);
+    const second = Buffer.concat([Buffer.from(repo + path.sep), Buffer.from([0xff]), Buffer.from('.test.js')]);
+    writeFileSync(first, 'test.skip("a", () => {});\n');
+    writeFileSync(second, 'test("b", () => {});\n');
+    try {
+      const res = verify({ strict: true });
+      assert.equal(res.changedFiles.length, 2);
+      assert.equal(res.testWarnings.length, 1);
+      assert.equal(res.ok, false);
+    } finally {
+      rmSync(first, { force: true });
+      rmSync(second, { force: true });
+    }
+  }
+});

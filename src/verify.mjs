@@ -188,14 +188,14 @@ function* nulFields(bytes) {
   }
 }
 
-function worktreeStat(absolute, rootLength, checkParents) {
-  // A deleted directory may have been replaced by a link outside the worktree.
-  if (checkParents) {
-    for (let slash = absolute.indexOf(47, rootLength); slash !== -1; slash = absolute.indexOf(47, slash + 1)) {
-      if (!fs.lstatSync(absolute.subarray(0, slash), { throwIfNoEntry: false })?.isDirectory()) return;
-    }
+function worktreeStat(absolute, rootLength) {
+  // Reject paths whose ancestor inside the worktree is a symlink or junction.
+  for (let slash = absolute.indexOf(47, rootLength); slash !== -1; slash = absolute.indexOf(47, slash + 1)) {
+    const ancestor = fs.lstatSync(absolute.subarray(0, slash), { throwIfNoEntry: false });
+    if (!ancestor) return { stat: undefined, escaped: false };
+    if (!ancestor.isDirectory()) return { stat: undefined, escaped: true };
   }
-  return fs.lstatSync(absolute, { throwIfNoEntry: false });
+  return { stat: fs.lstatSync(absolute, { throwIfNoEntry: false }), escaped: false };
 }
 
 function fileBytes(absolute, stat, prefixOnly) {
@@ -236,48 +236,71 @@ function netTextLines(before, after) {
   }
 }
 
-function collectLineStats(changedFiles, net, numstat, untracked, repoRoot, gitBytes) {
+function normalizeWorktreeEol(file, after, gitBytesInput) {
+  if (!after.includes(13)) return after;
+  const crlfOid = gitBytesInput(Buffer.from('a\r\n'), 'hash-object', '--stdin', '--path=' + file).toString().trim();
+  const lfOid = gitBytesInput(Buffer.from('a\n'), 'hash-object', '--stdin', '--path=' + file).toString().trim();
+  if (crlfOid !== lfOid) return after;
+  return Buffer.from(after.toString('latin1').replaceAll('\r\n', '\n'), 'latin1');
+}
+
+function collectLineStats(changedKeys, nameByKey, net, numstatBytes, untracked, repoRoot, gitBytes, gitBytesInput) {
   const lines = new Map();
-  for (const record of numstat.split('\0').filter(Boolean)) {
-    const [, added, removed, file] = /^(\d+|-)\t(\d+|-)\t(.*)$/s.exec(record);
-    lines.set(file, { added: Number(added), removed: Number(removed) });
+  for (const record of nulFields(numstatBytes)) {
+    const firstTab = record.indexOf(9);
+    const secondTab = record.indexOf(9, firstTab + 1);
+    if (firstTab === -1 || secondTab === -1) continue;
+    const added = record.subarray(0, firstTab).toString();
+    const removed = record.subarray(firstTab + 1, secondTab).toString();
+    const key = record.subarray(secondTab + 1).toString('latin1');
+    lines.set(key, { added: Number(added), removed: Number(removed) });
   }
 
   const deleted = new Set();
   const untrackedTests = new Map();
   const root = Buffer.from(repoRoot + path.sep);
-  for (const file of changedFiles) {
-    const record = net.get(file);
-    const raw = untracked.get(file) ?? record?.raw;
+  for (const key of changedKeys) {
+    const file = nameByKey.get(key);
+    const record = net.get(key);
+    const raw = untracked.get(key) ?? record?.raw;
     if (!raw) continue;
     const absolute = Buffer.concat([root, raw]);
-    const stat = worktreeStat(absolute, root.length, record?.status === 'D' && !untracked.has(file));
-    if (record?.status === 'D' && !stat?.isFile() && !stat?.isSymbolicLink()) deleted.add(file);
-    if (record?.mode === '160000' || (stat?.isDirectory() && !deleted.has(file))) continue;
-    const prior = lines.get(file);
-    const recount = untracked.has(file) || Number.isNaN(prior?.added) || (record?.status === 'D' && !deleted.has(file));
+    const { stat, escaped } = worktreeStat(absolute, root.length);
+    if (escaped) {
+      lines.set(key, { added: 0, removed: 0 });
+      if (record?.status === 'D') deleted.add(key);
+      continue;
+    }
+    if (record?.status === 'D' && !stat?.isFile() && !stat?.isSymbolicLink()) deleted.add(key);
+    if (record?.mode === '160000' || (stat?.isDirectory() && !deleted.has(key))) continue;
+    const prior = lines.get(key);
+    const recount = untracked.has(key) || Number.isNaN(prior?.added) || (record?.status === 'D' && !deleted.has(key));
     const after = fileBytes(absolute, stat, !recount);
-    const baseBytes = () => record && record.mode !== '000000' ? gitBytes('cat-file', 'blob', record.oid) : Buffer.alloc(0);
-    const deletedBytes = after === null ? baseBytes() : null;
-    const binary = (after ?? deletedBytes).subarray(0, 8192).includes(0);
-    if (untracked.has(file) && stat?.isFile() && isTestFile(file)) untrackedTests.set(file, after.toString());
-    if (binary) lines.set(file, { added: 0, removed: 0, binary });
-    else if (recount) lines.set(file, netTextLines(deletedBytes ?? baseBytes(), after ?? Buffer.alloc(0)));
+    const before = record && record.mode !== '000000' ? gitBytes('cat-file', 'blob', record.oid) : Buffer.alloc(0);
+    const binary = (after !== null && after.subarray(0, 8192).includes(0)) || before.subarray(0, 8192).includes(0);
+    if (untracked.has(key) && stat?.isFile() && isTestFile(file)) untrackedTests.set(key, after.toString());
+    if (binary) {
+      lines.set(key, { added: 0, removed: 0, binary });
+    } else if (recount) {
+      const normalizedAfter = after ? normalizeWorktreeEol(file, after, gitBytesInput) : Buffer.alloc(0);
+      lines.set(key, netTextLines(before, normalizedAfter));
+    }
   }
 
   return { lines, deleted, untrackedTests };
 }
 
-function summarizeChanges(changedFiles, deleted, lines) {
+function summarizeChanges(changedKeys, nameByKey, deleted, lines) {
   const diffStats = {
-    changedFiles: changedFiles.length, sourceFiles: 0, testFiles: 0, docFiles: 0, sourceModules: [],
+    changedFiles: changedKeys.length, sourceFiles: 0, testFiles: 0, docFiles: 0, sourceModules: [],
     sourceAddedLines: 0, sourceDeletedLines: 0, sourceChurnLines: 0, testAddedLines: 0, testDeletedLines: 0, binaryFiles: 0,
   };
   const modules = new Set();
   const signals = new Set();
   let docChurn = 0;
-  for (const file of changedFiles) {
-    const { added = 0, removed = 0, binary = false } = lines.get(file) ?? {};
+  for (const key of changedKeys) {
+    const file = nameByKey.get(key);
+    const { added = 0, removed = 0, binary = false } = lines.get(key) ?? {};
     if (testPath.test(file) && nonCodeFixture.test(file)) continue;
     if (isTestFile(file)) {
       diffStats.testFiles++;
@@ -296,7 +319,7 @@ function summarizeChanges(changedFiles, deleted, lines) {
       const parts = file.split('/');
       const module = parts.length >= 3 && sourceRoots.has(parts[0]) ? parts.slice(0, 2).join('/') : parts[0];
       modules.add(parts.length === 1 ? '.' : module);
-      if (deleted.has(file)) signals.add('deleted-source-files');
+      if (deleted.has(key)) signals.add('deleted-source-files');
     }
     if (binary) diffStats.binaryFiles++;
   }
@@ -312,11 +335,12 @@ function summarizeChanges(changedFiles, deleted, lines) {
 }
 
 export function verifyGate1({ repo = process.cwd(), base = null, owned, ignore, strict = false } = {}) {
-  const runGit = (cwd, ...args) => execFileSync('git', ['--literal-pathspecs', ...args], {
-    cwd, input: '', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 128 * 1024 * 1024,
+  const runGit = (cwd, input, ...args) => execFileSync('git', ['--literal-pathspecs', ...args], {
+    cwd, input, stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 128 * 1024 * 1024,
   });
-  const repoRoot = fs.realpathSync.native(runGit(path.resolve(repo), 'rev-parse', '--show-toplevel').toString().replace(/\r?\n$/, ''));
-  const gitBytes = (...args) => runGit(repoRoot, ...args);
+  const repoRoot = fs.realpathSync.native(runGit(path.resolve(repo), '', 'rev-parse', '--show-toplevel').toString().replace(/\r?\n$/, ''));
+  const gitBytes = (...args) => runGit(repoRoot, '', ...args);
+  const gitBytesInput = (input, ...args) => runGit(repoRoot, input, ...args);
   const git = (...args) => gitBytes(...args).toString();
   const resolve = ref => git('rev-parse', '--verify', '--end-of-options', ref + '^{commit}').trim();
   let head;
@@ -324,6 +348,12 @@ export function verifyGate1({ repo = process.cwd(), base = null, owned, ignore, 
   const revision = base !== null ? resolve(base) : head ?? git('hash-object', '-t', 'tree', '--stdin').trim();
   const changed = new Set();
   const deleted = new Set();
+  const nameByKey = new Map();
+  const registerRaw = raw => {
+    const key = raw.toString('latin1');
+    if (!nameByKey.has(key)) nameByKey.set(key, raw.toString());
+    return key;
+  };
 
   const net = new Map();
   function collect(...args) {
@@ -331,10 +361,10 @@ export function verifyGate1({ repo = process.cwd(), base = null, owned, ignore, 
     for (let i = 0; i + 1 < fields.length; i += 2) {
       const [mode, , oid, , status] = fields[i].toString().slice(1).split(' ');
       const raw = fields[i + 1];
-      const file = raw.toString();
-      if (args.length === 1 && args[0] === revision) net.set(file, { raw, mode, oid, status });
-      changed.add(file);
-      if (status === 'D') deleted.add(file);
+      const key = registerRaw(raw);
+      if (args.length === 1 && args[0] === revision) net.set(key, { raw, mode, oid, status });
+      changed.add(key);
+      if (status === 'D') deleted.add(key);
     }
   }
   const comparisons = [];
@@ -349,34 +379,42 @@ export function verifyGate1({ repo = process.cwd(), base = null, owned, ignore, 
   const ignoreMatchers = (Array.isArray(ignore) ? ignore : String(ignore ?? '').split(','))
     .map(value => normalizeOwned(value, repoRoot)).filter(Boolean).map(owner);
   const untracked = new Map();
-  const ignoredUntrackedSet = new Set();
+  const ignoredUntrackedKeys = new Set();
   for (const raw of nulFields(gitBytes('ls-files', '--others', '--exclude-standard', '-z'))) {
-    const file = raw.toString();
+    const key = registerRaw(raw);
+    const file = nameByKey.get(key);
     const isExplicitlyOwned = hasOwnedFilter && owners.some(matches => matches(file));
-    if (!changed.has(file) && !isExplicitlyOwned && ignoreMatchers.some(matches => matches(file))) {
-      ignoredUntrackedSet.add(file);
+    if (!changed.has(key) && !isExplicitlyOwned && ignoreMatchers.some(matches => matches(file))) {
+      ignoredUntrackedKeys.add(key);
       continue;
     }
-    untracked.set(file, raw);
-    changed.add(file);
+    untracked.set(key, raw);
+    changed.add(key);
   }
 
-  const changedFiles = [...changed].sort();
-  const ignoredUntracked = [...ignoredUntrackedSet].sort();
+  const sortKeys = keys => [...keys].sort((a, b) => {
+    const na = nameByKey.get(a);
+    const nb = nameByKey.get(b);
+    return na < nb ? -1 : na > nb ? 1 : (a < b ? -1 : a > b ? 1 : 0);
+  });
+  const changedKeys = sortKeys(changed);
+  const changedFiles = changedKeys.map(key => nameByKey.get(key));
+  const ignoredUntracked = sortKeys(ignoredUntrackedKeys).map(key => nameByKey.get(key));
   const outOfScope = hasOwnedFilter ? changedFiles.filter(file => !owners.some(matches => matches(file))) : [];
-  const changedTestFiles = changedFiles.filter(isTestFile);
-  const deletedTestFiles = changedTestFiles.filter(file => deleted.has(file));
+  const changedTestKeys = changedKeys.filter(key => isTestFile(nameByKey.get(key)));
+  const changedTestFiles = changedTestKeys.map(key => nameByKey.get(key));
+  const deletedTestFiles = changedTestKeys.filter(key => deleted.has(key)).map(key => nameByKey.get(key));
 
-  const numstat = git('diff', '--numstat', '-z', '--no-ext-diff', '--no-textconv', '--no-renames', revision, '--');
-  const stats = collectLineStats(changedFiles, net, numstat, untracked, repoRoot, gitBytes);
+  const numstatBytes = gitBytes('diff', '--numstat', '-z', '--no-ext-diff', '--no-textconv', '--no-renames', revision, '--');
+  const stats = collectLineStats(changedKeys, nameByKey, net, numstatBytes, untracked, repoRoot, gitBytes, gitBytesInput);
   const { untrackedTests } = stats;
-  const { diffStats, signals } = summarizeChanges(changedFiles, stats.deleted, stats.lines);
-  const testWarnings = changedTestFiles.filter(file => !deleted.has(file)).flatMap(file => {
-    const hunks = comparisons.flatMap(args =>
-      parseDiffHunks(git('diff', '-U10', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', ...args, '--', file)));
-    if (untrackedTests.has(file)) {
-      hunks.push(untrackedTests.get(file).split(/\r?\n/).map(text => ({ text, added: true })));
-    }
+  const { diffStats, signals } = summarizeChanges(changedKeys, nameByKey, stats.deleted, stats.lines);
+  const testWarnings = changedTestKeys.filter(key => !deleted.has(key)).flatMap(key => {
+    const file = nameByKey.get(key);
+    const hunks = untrackedTests.has(key)
+      ? [untrackedTests.get(key).split(/\r?\n/).map(text => ({ text, added: true }))]
+      : comparisons.flatMap(args =>
+        parseDiffHunks(git('diff', '-U10', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', ...args, '--', file)));
     return scanWarnings(file, hunks);
   });
   if (deletedTestFiles.length) signals.add('deleted-test-files');

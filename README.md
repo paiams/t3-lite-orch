@@ -43,7 +43,7 @@ On top of T3 Code’s multi-harness setup, delegation, and Git worktrees, **t3-l
   Independent implementation tasks run in parallel Git worktrees with non-overlapping file ownership, and deterministic checks (`verify`) catch out-of-scope edits or deleted tests while surfacing diff stats and risk signals before integration.
 
 - **Independent review and proof before “done”.**<br>
-  Instead of trusting a self-reported finish, delegated reviewers inspect changes in a fresh context (`ROLE: review`, separating `BLOCKER` vs `NIT` with at most 2 fix rounds), while the main lead inspects test diffs and runs checks before integration.
+  Instead of trusting a self-reported finish, the main lead inspects test diffs and runs checks before integration, and when the active Gate 2 policy triggers (e.g. `verify` risk signals or retries under `lead`, or every code change under `quality-first`), a fresh-context reviewer (`ROLE: review`) separates `BLOCKER` vs `NIT` with at most 2 fix rounds.
 
 - **Consistent behavior across every harness.**<br>
   Switch between Antigravity, Claude Code, and Codex in T3 Code without losing your routing rules, project overrides, or model history—and tune the policy mid-chat (e.g., “Switch policy to `token-saver`”).
