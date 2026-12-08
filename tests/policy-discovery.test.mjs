@@ -561,3 +561,10 @@ test('rejects newlines in project keys, splits newline-delimited list items clea
   assert.match(updatedSpaced, /First note paragraph\.\n\nSecond note paragraph\.\n$/)
   assert.deepEqual(parsePolicyMd(updatedSpaced), addedSecond)
 })
+
+test('lead gates review on signals while quality-first always reviews code at higher effort', () => {
+  assert.match(PRESETS.lead.reviewPolicy, /when verify reports any risk signal, after any retry \(Attempt >= 2\), or on user request/)
+  assert.match(PRESETS.lead.effortPolicy, /T2 .*medium–high/)
+  assert.match(PRESETS['quality-first'].reviewPolicy, /^Always delegate independent fresh-context T2 review .* for code changes/)
+  assert.match(PRESETS['quality-first'].effortPolicy, /T2: high–xhigh/)
+})
