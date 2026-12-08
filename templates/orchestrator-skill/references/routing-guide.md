@@ -7,7 +7,7 @@ Avoid hardcoding specific model IDs, vendors, or arbitrary exclusions into rules
 - **No Arbitrary Exclusions**: Trust the user's T3 Code setup. Every active provider and model returned by `orchestrator_capabilities` with `canRunChildTask: true` and `constraints: []` is an eligible candidate.
 - **Self-Quota Awareness**: When equivalent worker models exist, prefer delegating outside the main orchestrator's own model/provider bucket to spread quota and keep independent review perspectives. If the user runs a single provider or explicitly requests a model, use it freely.
 - **User Policy File (`~/.t3-lite-orch/cache/policy.md`)**: Managed via `t3-lite-orch install`, `t3-lite-orch config`, or directly in chat. Patterns support exact `provider/model` IDs or wildcards such as `provider/*` and `provider/prefix-*`:
-  - **Presets**: `balanced` (standard), `token-saver` (conservative delegation & lean effort), `quality-first` (early delegation & strict review). Follow the exact `Scope Gate`, `Effort Policy`, and `Gate 2 Review` lines rendered in `policy.md`.
+  - **Presets**: `lead` (default, Lead coordinates and delegates feature/test work), `balanced` (standard), `token-saver` (conservative delegation & lean effort), `quality-first` (early delegation & strict review). Follow the effective `Scope Gate`, `Effort Policy`, and `Gate 2 Review` lines in `policy.md`.
   - **`Hosts`**: Active host harnesses (`antigravity`, `claude`, `codex`, or `none` to pause orchestration globally). If the current host harness is not listed, handle the request directly without delegating.
   - **`Prefer`**: Break ties in favor of matching models within the same tier.
   - **`Tight-Quota`**: Skip for routine runs/reviews; reserve for high-risk audits, escalations, or failover.
@@ -35,8 +35,8 @@ Supported keys are `preset`, `prefer`, `tight-quota`, and `avoid` (join multiple
 |---|---|---|
 | **T0** | Research, grep fan-out, formatting, boilerplate, simple checks | Fast / light / budget evaluated model |
 | **T1** | Clear-spec implementation, unit tests, localized bugs, 1–3 file refactors | Standard evaluated model |
-| **T2** | Multi-file architecture, deep debugging, security/concurrency, independent review | Top-evaluated flagship model (prefer different family from implementer for reviews when available) |
-| **T3** | Ambiguous high-difficulty design, full decomposition, complex merge conflicts | Main orchestrator directly |
+| **T2** | Direction/design Decision Briefs, multi-file architecture, deep debugging, security/concurrency, independent review | Top-evaluated flagship model (prefer different family from implementer for reviews when available) |
+| **T3** | Goal setting, Decision Brief review and final decisions, delegation coordination, conflict resolution and escalation, final integration approval | Lead Orchestrator (main agent) |
 
 Heuristics:
 - Apply the reasoning effort for `T0`–`T2` from `Effort Policy` in `policy.md`.

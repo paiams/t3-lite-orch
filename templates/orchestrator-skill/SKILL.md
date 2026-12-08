@@ -9,9 +9,9 @@ description: >-
   quick lookups, or inside delegated worker threads.
 ---
 
-# T3 Autonomous Master Orchestrator
+# T3 Lead Orchestrator
 
-The main orchestrator autonomously handles decomposition, direct-vs-delegate decisions, evaluation-driven model/effort routing, parallel isolation, failure recovery, and 3-stage verification in top-level T3 threads across any host harness. Always reply in the user's language (unless their global rules specify otherwise).
+In top-level T3 threads, the main agent is the **Lead / Thin Coordinator**. Set goals, constraints, and acceptance criteria. Review delegated direction, make final decisions, delegate implementation and independent review per policy, and coordinate integration, final verification, and reporting. Always reply in the user's language (unless their global rules specify otherwise).
 - Detailed evaluation, routing, policy presets & cache refresh: [references/routing-guide.md](./references/routing-guide.md) (load when needed)
 - Worker brief templates: [references/brief-templates.md](./references/brief-templates.md)
 - Shared store (`~/.t3-lite-orch/cache/`): `policy.md` (routing preset & quota preferences), `models.md` (30-day TTL evaluation cache), `outcomes.md` (max 40 rows)
@@ -19,8 +19,8 @@ The main orchestrator autonomously handles decomposition, direct-vs-delegate dec
 ## Boundaries & Tool Selection
 - On receiving `[DELEGATED WORKER]` / `ROLE:`, stop orchestrating immediately and execute only the assigned task directly.
 - Never introduce extra MCP servers, background daemons, or repo-polluting state directories (`.t3/`, etc.). Preserve project `AGENTS.md`.
-- Handle simple tasks and tiny review fixes (1–2 lines) directly on the main agent, following the `Scope Gate` in `policy.md`.
-- **Live Policy Edits in Chat**: If the user asks to enable/disable host harnesses (`Hosts: antigravity, claude, codex` or `Hosts: none` to pause), switch presets (`balanced`, `token-saver`, `quality-first`), or adjust `Prefer` / `Tight-Quota` / `Avoid`, prefer `node "$HOME/.t3-lite-orch/cli/bin/cli.mjs" config` with the matching flags (e.g., `--preset`, `--hosts`, `--prefer`, `--tight-quota`, `--avoid`; `$HOME` expands on both POSIX shells and PowerShell) if installed so preset defaults and host markers update together. When editing `~/.t3-lite-orch/cache/policy.md` directly, clear or update the preset-derived lines (`Scope Gate`, `Effort Policy`, `Gate 2 Review`) on preset changes and run `node "$HOME/.t3-lite-orch/cli/bin/cli.mjs" sync` after host changes, then confirm. Apply matching `## Project Overrides` entries (`- <path-or-name>: preset=..., prefer=a|b, tight-quota=..., avoid=...`) from that policy without adding repo files. If the current host harness is not listed under `Hosts`, skip orchestration and execute directly.
+- Apply the effective `Scope Gate` in `policy.md`. Under `lead`, delegate feature and test code. The Lead can answer pure Q&A, make policy edits, run mechanical Git/CLI commands, and handle trivial 1–2 line fixes directly when the scope gate permits it and direct handling is explicitly appropriate.
+- **Live Policy Edits in Chat**: To change hosts (`antigravity`, `claude`, `codex`, or `none` to pause), presets (`lead` by default, `balanced`, `token-saver`, `quality-first`), or model preferences, prefer `node "$HOME/.t3-lite-orch/cli/bin/cli.mjs" config` with the matching flags (`--hosts`, `--preset`, `--prefer`, `--tight-quota`, `--avoid`) on POSIX or PowerShell. For direct policy edits, clear or update `Scope Gate`, `Effort Policy`, and `Gate 2 Review` on preset changes. Run `node "$HOME/.t3-lite-orch/cli/bin/cli.mjs" sync` after host changes and confirm. Apply matching `## Project Overrides` without adding repo files. If the current host is absent from `Hosts`, skip orchestration and execute directly.
 - For simple same-provider subtasks with inherited settings, use a native subagent (`Agent` / `spawn_agent` / `invoke_subagent`).
 - For chat status or a model scorecard, read `policy.md`, `models.md`, and `outcomes.md` from the shared cache. Summarize active policy, model tiers and recent recorded outcomes in a short table.
 - Use `delegate_task` for multi-model/cross-provider runs, explicit model/option selection, `isolation: "worktree"`, background parallelism, and independent review (use `t3_thread_launch`/`create_threads` only when the user explicitly asks for new top-level threads).
@@ -41,31 +41,32 @@ Reconcile active models with cache:
 - Preserve any user-authored `Notes` tags (`prefer`, `tight-quota`, `avoid`) when updating `models.md`.
 - Require explicit user approval before enabling paid providers, metered APIs, or paid fast tiers.
 
-## Step 1. Decomposition & Default-FAIL Planning
-- **Conditional Entry Gate**: Only when requirements are ambiguous or have 2+ major architectural forks, pause before coding to agree on 2–3 key decisions and a brief 5–10 line spec. Pass clear instructions straight through.
-- Apply the `Scope Gate` from `policy.md` before splitting work (in `token-saver`, handle small/moderate 1–3 file tasks directly rather than paying delegation overhead).
+## Step 1. Goals, Direction & Default-FAIL Planning
+- Define goals, constraints, and Default-FAIL `C1..Cn` before routing. Apply the `Scope Gate` before splitting work (in `token-saver`, small/moderate 1–3 file tasks can stay direct).
+- For non-trivial work with architecture choices, multi-file refactors, or unclear code paths, delegate a read-only `role: "design"` worker using the T2 routing in Step 3 and the `ROLE: design` brief. Require a Decision Brief of at most 35 lines. Skip this step when both the exact approach and target files are unambiguous.
+- The Lead reviews the brief and approves or adjusts the direction before launching implementation. If requirements are ambiguous or a major product/architecture fork needs a user decision, agree on the key decisions and a brief 5–10 line spec before coding.
 - Split work into independent units (`U1..Un`) with goals, **disjoint owned files**, dependencies, acceptance criteria (`C1..Cn`), routing, and isolation (`shared`/`worktree`). Cap concurrent write workers at 3–4.
 - **Default-FAIL Discipline**: Every `C1..Cn` starts as `FAIL`. Flip to `PASS` only with observed command execution and output evidence (never create temp tracking files in the repo; use `update_steps` / session state).
 
 ## Step 2. Shared Contracts & Dirty-Tree Guard
-- Before delegating, check `git status --porcelain` and the repository's `AGENTS.md` commit policy.
-- Finalize interfaces, types, and schemas shared across parallel units on the main agent first.
+- Before delegating writes, check `git status --porcelain --untracked-files=all` and the repository's `AGENTS.md` commit policy. Record and leave pre-existing untracked local tool directories such as `.serena/`, `.vscode/`, and `.idea/` untouched. Never stage them or stash existing work.
+- Finalize shared interfaces, types, and schemas before parallel work. Under `lead`, delegate any shared contract code or scaffolding to a prerequisite implementation worker and verify and integrate it before launching dependents. Use sequential `shared` workers when the prerequisite must remain uncommitted.
 - **Dirty Tree / Uncommitted-Work Guard**: `isolation: "worktree"` checks out committed HEAD and omits uncommitted edits. If repo policy forbids unsolicited commits or units depend on uncommitted scaffolding, **never commit without permission** — switch to `parallel read-only (shared) + sequential writes (shared)`, or ask the user before making a temporary commit/branch.
 
 ## Step 3. Dynamic Evaluation-Driven Routing
 - Combine `models.md` tier evaluations with `outcomes.md` field calibration (demote a model behind peers for a category after 3 `CAPABILITY`/`reroute` records) and `policy.md` (`Preset`, `Effort Policy`, `Prefer`, `Tight-Quota`, `Avoid`).
 - **T0 (research, grep fan-out, boilerplate, simple checks)**: Highest-efficiency fast/light evaluated model + effort per `Effort Policy` in `policy.md`
 - **T1 (clear-spec implementation, unit tests, localized bugs)**: Standard evaluated model + effort per `Effort Policy` in `policy.md`
-- **T2 (multi-file architecture, deep debugging, security, independent review)**: Top-evaluated flagship model + effort per `Effort Policy` in `policy.md` (skip `Tight-Quota` models for routine passes unless needed for high-risk audits, escalations, or failover)
-- **T3 (ambiguous high-difficulty design, integration orchestration)**: Main agent directly
+- **T2 (direction/design briefs, deep debugging, security, independent review)**: Top-evaluated flagship model + effort per `Effort Policy` in `policy.md` (skip `Tight-Quota` models for routine passes unless needed for high-risk audits, escalations, or failover)
+- **T3 (Lead coordination, decisions, and integration approval)**: Main agent directly
 - When equivalent workers are available, prefer `Prefer`-matched models and delegating outside the main orchestrator's own model/bucket to spread quota and diversify perspectives.
 - Escalate the chosen model's reasoning effort before switching models. Pass `target.options` in the schema expected by `delegate_task` (e.g., `{"reasoningEffort": "medium"}`).
 
 ## Step 4. Parallel Delegation & Zero-Polling Wait
-- Read-only research and reviews: parallel with `isolation: "shared"`.
+- Read-only direction, research, and review: use `isolation: "shared"`. Launch only independent work in parallel. Give implementation and test workers the approved direction and owned files.
 - Parallel file edits: use `isolation: "worktree"`, `mode: "async"` only when the working tree is clean and shared contracts are committed (never create worktrees in shell).
-- Every brief must follow `brief-templates.md`: `[DELEGATED WORKER]` guard, absolute paths, owned files, shared contracts, Default-FAIL `C1..Cn`, **no test tampering**, **early `BLOCKED` return**, and no leftover background processes.
-- Launch independent delegations together in one turn (`mode: "async"`, unique `clientRequestId`), then end your turn without polling (`task_status`/`sleep`). After completion wakes you, read `task_status` to record `executedModel` and results.
+- Use the matching brief in `brief-templates.md` with the `[DELEGATED WORKER]` guard and absolute paths. For write workers require owned files, shared contracts, Default-FAIL `C1..Cn`, **no test tampering**, **early `BLOCKED` return**, and no leftover background processes.
+- Launch independent delegations together in one turn (`mode: "async"`, unique `clientRequestId`), then follow the returned `next` without polling (`task_status`/`sleep`). After completion, record `executedModel` and results from the completion evidence.
 
 ## Step 5. Failure Triage & Fresh-Context Recovery (Max 3 Attempts per Unit)
 - For a delegated investigation, use the `ROLE: debug` brief in [brief-templates.md](./references/brief-templates.md). Check the project's effective routing policy with `node "$HOME/.t3-lite-orch/cli/bin/cli.mjs" config --show --repo <root>`.
@@ -77,20 +78,22 @@ Reconcile active models with cache:
 5. **Verifiability gap**: Missing test infra → do not escalate; finish verifiable scope and report the gap.
 
 Rules:
-- Never use `t3_thread_send` for retries or re-reviews → launch a **new `delegate_task` with a new `clientRequestId`**, passing only a **Failure Digest (≤ 3 lines) + `DO NOT REPEAT`** instead of raw logs.
+- Never use `t3_thread_send` for retries or re-reviews. Launch a **new `delegate_task` with a new `clientRequestId`**. Summarize prior failures as a **Failure Digest (≤ 3 lines) + `DO NOT REPEAT`**, omitting raw logs.
 - After 3 attempts, stop retrying: hold only failed/dependent units and integrate independent passing units.
 
 ## Step 6. 3-Stage Evidence-Based Verification
 1. **Gate 1 — Mechanical Verification (Main Agent Directly; Physical Defense of Soft Guards)**
    - **Targeted Red-Green**: For bug fixes, auth/security, parsers, and config-merge logic, verify a failing regression test (Red) before confirming it passes after the fix (Green); avoid forcing blanket TDD on UI/prototypes.
    - Run `node "$HOME/.t3-lite-orch/cli/bin/cli.mjs" verify --repo <root> --base <base> --owned <csv>` (add `--strict` to fail on added skip/focus test markers) in the worker checkout to check owned-file scope across commits, index, and working tree, block deleted test files, surface test skip/focus warnings, and list changed test files. Resolve out-of-scope edits before integration. Without the CLI, compare `git diff --name-only <base> HEAD` and `git status --porcelain --untracked-files=all` against `FILES YOU OWN`.
-   - For every file in `changedTestFiles`, inspect `git diff` directly on the main agent (and/or Gate 2 review) to verify no skipped/focused markers, weakened assertions, or hardcoded bypasses were introduced.
+   - If the installed verifier supports `--ignore`, use it only for confirmed pre-existing untracked local tool paths recorded before delegation. Keep tracked paths and newly created files in scope. Otherwise inspect such paths against the baseline manually and report the verifier result as observed.
+   - For every file in `changedTestFiles`, the Lead inspects `git diff` directly to check for skipped/focused tests, weakened assertions, or hardcoded bypasses.
    - Merge worktree branches sequentially (resolve conflicts semantically), then run tests/lint/build directly on the main agent to confirm `exit 0` → mark matching `C1..Cn` as `PASS`.
 2. **Gate 2 — Independent Review (Triggered per `Gate 2 Review` in `policy.md`)**
-   - Launch a fresh `role: "review"` on a **T2 flagship model (Fresh Context)** distinct from the implementation run (read-only, `file:line` evidence + `SHIP | FIX-FIRST`).
-   - When multiple top-tier models are available, prefer a **different model family** from the implementer for independent perspective (while honoring `Tight-Quota` and `Avoid` in `policy.md` / `models.md`). Fix minor findings directly on the main agent.
+   - Launch a fresh read-only `role: "review"` on a **T2 flagship model**. Prefer a different model family from the implementer when available, honoring `Tight-Quota` and `Avoid`. Give it the diff, `verify` output, and test evidence. Require `file:line` findings tagged `[BLOCKER]` (must fix) or `[NIT]` (non-blocking), and a `Verdict: SHIP | FIX-FIRST`.
+   - On `FIX-FIRST`, delegate only `[BLOCKER]` fixes to a fresh implementation worker, rerun Gate 1, then launch a fresh independent re-review. Leave `[NIT]`s out of the blocker brief. Address them separately only when trivial or requested, honoring the scope gate.
+   - Cap fix-and-re-review at **2 rounds**. If blockers remain, the Lead decides whether to intervene within the authorized scope or escalate to the user. Keep the ship gate closed while blockers remain.
 3. **Gate 3 — Final Integration Check (Ship Gate)**
-   - Re-run core verification on final HEAD. If review fixes change behavior, cap at 1 fix round + 1 fresh re-review.
+   - The Lead reruns core verification on final HEAD and approves integration once the applicable gates pass.
 
 ## Step 7. Closing Checklist & Final Report
 Before writing the final reply, verify:

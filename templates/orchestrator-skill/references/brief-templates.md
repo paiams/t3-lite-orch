@@ -53,29 +53,47 @@ REPORT BACK (≤ 30 lines)
 3. Gaps / Could Not Verify
 ```
 
-## 3. Independent Review (Gate 2 — fresh `delegate_task` required)
+## 3. Direction / Design Worker (Read-Only Decision Brief)
+```text
+[DELEGATED WORKER — DO NOT ORCHESTRATE OR SPAWN SUBAGENTS]
+ROLE: design | UNIT: <DESIGN-1>
+
+OBJECTIVE: <decision the Lead needs to make before implementation>
+CONTEXT: Root <absolute path> | Base <sha> | Scope <paths> | Goals, constraints & C1..Cn <summary>
+CONSTRAINTS: Read-only. No edits, commits, pushes, subagents, or leftover processes.
+EVIDENCE: Cite relevant path:line references. If blocked, return Status: BLOCKED + Blocking Question.
+
+DECISION BRIEF (maximum 35 lines total, including headings)
+1. Recommended Direction
+2. Alternatives Considered
+3. Key Trade-offs
+4. Planned Units & Disjoint File Ownership (paths and dependencies per unit)
+5. Risks / Decisions for Lead
+```
+
+## 4. Independent Review (Gate 2 — fresh `delegate_task` required)
 ```text
 [DELEGATED WORKER — DO NOT ORCHESTRATE OR SPAWN SUBAGENTS]
 ROLE: review | UNIT: <REV-1>
 
-OBJECTIVE: Report only real defects affecting behavior, security, or contracts with evidence (read-only; do NOT modify files).
+OBJECTIVE: Review the candidate against the goal and acceptance criteria. Identify blockers and any non-blocking nits.
 CONTEXT
 - Root: <absolute path> | Range: <base..head or file list>
 - Goal & Criteria: <summary>
-- Checks Already Run: <commands & results>
-- Prior Round (for re-reviews): <previous findings & fixes>
+- Evidence: <verify output, changedTestFiles, test commands and results>
+- Prior Round (for re-reviews): <Failure Digest of at most 3 lines + DO NOT REPEAT, applied fixes>
 
-CHECKLIST: (1) Missing requirements (2) Edge cases, regressions, concurrency (3) Security, permissions, data integrity (4) Test effectiveness & anti-tampering (deleted/weakened/skipped tests)
-CONSTRAINTS: Read-only (no edits, commits, or pushes), no subagents, `file:line` evidence required.
+CHECKLIST: (1) Missing requirements (2) Edge cases, regressions, concurrency (3) Security, permissions, data integrity (4) Verify scope and test evidence (inspect changed test diffs for deleted, weakened, skipped, or focused tests and bypasses)
+CONSTRAINTS: Read-only (no edits, commits, or pushes), no subagents or leftover processes. Cite file:line for findings.
 
 REPORT BACK
 1. Diff Scope Verified: `<range>` (<n> commits, <m> files)
-2. Defects (`None` or `[High|Medium|Low] path:line — explanation/impact`)
-3. Could Not Verify
-4. Verdict: SHIP | FIX-FIRST
+2. Findings (None or one per line: [BLOCKER] path:line — behavior, bug, security, contract, or test-tampering issue that must be fixed. [NIT] path:line — non-blocking style or minor suggestion.)
+3. Verify/Test Evidence and Gaps
+4. Verdict: SHIP | FIX-FIRST (FIX-FIRST if any BLOCKER remains)
 ```
 
-## 4. Retry Context Block (insert right after `CONTEXT` in a fresh `delegate_task`)
+## 5. Retry Context Block (insert right after `CONTEXT` in a fresh `delegate_task`)
 ```text
 RETRY CONTEXT (Attempt <2|3> of 3 — Fresh Context)
 - Prev Failure: <BLOCKED | SPEC | ENV/QUOTA | CAPABILITY> | Prev Model: <provider>/<model> (<effort>)
@@ -84,7 +102,7 @@ RETRY CONTEXT (Attempt <2|3> of 3 — Fresh Context)
 - Correction: <tightened spec, resolved blocking decision, or fix direction>
 ```
 
-## 5. Debug / Root-Cause Worker
+## 6. Debug / Root-Cause Worker
 Invoke `delegate_task` with `role: "implementation"` (when fixing within owned files) or `role: "research"` (when tracing read-only).
 
 ```text
