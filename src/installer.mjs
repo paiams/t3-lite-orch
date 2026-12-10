@@ -16,6 +16,7 @@ import {
   resolvePolicyForProject,
   setProjectOverride,
   updatePolicyProjectOverridesMd,
+  upgradeLegacyPolicyMd,
 } from './policy.mjs';
 import { selectMany, selectOne } from './prompt-ui.mjs';
 import {
@@ -1052,6 +1053,7 @@ async function run(mode, options = {}) {
     const shouldPrompt = interactive || (!explicit && !yes && !dryRun && isTTY && !existing);
 
     let targetPolicy;
+    let upgradedPolicy;
     let shouldWritePolicy = !existing || explicit || force;
     if (shouldPrompt) {
       const base = existing || normalizePolicy({ ...DEFAULT_POLICY, hosts: defaultHosts });
@@ -1073,6 +1075,9 @@ async function run(mode, options = {}) {
       targetPolicy = applyPolicyFlags(existing || normalizePolicy({ ...DEFAULT_POLICY, hosts: defaultHosts }));
     } else if (existing && !force) {
       targetPolicy = existing;
+      upgradedPolicy = upgradeLegacyPolicyMd(rawExistingPolicy, existing.preset);
+      shouldWritePolicy = upgradedPolicy !== rawExistingPolicy;
+      if (shouldWritePolicy) console.log(dryRun ? 'Would upgrade legacy policy defaults' : 'Upgrading legacy policy defaults');
     } else {
       targetPolicy = normalizePolicy({ ...DEFAULT_POLICY, hosts: existing?.hosts || defaultHosts });
     }
@@ -1089,7 +1094,7 @@ async function run(mode, options = {}) {
 
     const policyExisted = fs.existsSync(policyFile);
     writePolicyAndReconcile({
-      renderedPolicy: shouldWritePolicy ? renderPolicyMd(targetPolicy) : '',
+      renderedPolicy: upgradedPolicy ?? renderPolicyMd(targetPolicy),
       previousRawPolicy: rawExistingPolicy,
       policyExisted,
       shouldWritePolicy,

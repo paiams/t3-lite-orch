@@ -568,3 +568,19 @@ test('lead gates review on signals while quality-first always reviews code at hi
   assert.match(PRESETS['quality-first'].reviewPolicy, /^Always delegate independent fresh-context T2 review .* for code changes/)
   assert.match(PRESETS['quality-first'].effortPolicy, /T2: high–xhigh/)
 })
+
+test('legacy stock rules inherit current defaults only for their own preset', () => {
+  const oldScopes = {
+    'lead': 'Main sets goals, reviews delegated direction briefs, and coordinates integration. Delegate design, code edits, and review; handle only pure Q&A, policy edits, mechanical Git/CLI, or trivial 1-2 line fixes directly.',
+    'balanced': 'Handle simple questions and edits to 1–2 files directly on main.',
+    'token-saver': 'Handle simple questions and edits to up to 3 small files directly on main. Avoid delegating low-value research.',
+    'quality-first': 'Main sets goals, reviews delegated direction briefs, and coordinates integration. Delegate design, code edits, and review; handle only pure Q&A, policy edits, or trivial 1-2 line fixes directly.',
+  }
+  for (const [preset, scopeGate] of Object.entries(oldScopes)) {
+    assert.deepEqual(normalizePolicy({ preset, scopeGate }), normalizePolicy({ preset }))
+    assert.notEqual(PRESETS[preset].scopeGate, scopeGate)
+  }
+  const effortPolicy = 'T0: low. T1: low–medium. T2 (design, complex implementation, review): medium–high. Escalate effort before switching models.'
+  assert.deepEqual(normalizePolicy({ effortPolicy }), DEFAULT_POLICY)
+  assert.equal(normalizePolicy({ preset: 'lead', scopeGate: oldScopes.balanced }).scopeGate, oldScopes.balanced)
+})

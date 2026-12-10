@@ -8,6 +8,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { removeMarkerBlock, upsertMarkerBlock } from '../src/config-merge.mjs';
+import { PRESETS } from '../src/policy.mjs';
 import { runConfig, runDoctor, runInstall, runUninstall } from '../src/installer.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -1200,4 +1201,26 @@ test('doctor reports Drift check: OK on clean install and diagnoses CLI, store s
   assert.equal(missingHostsDoc.status, 0);
   assert.match(missingHostsDoc.stdout, /policy\.md ERROR:.*explicit Hosts field/);
   assert.match(missingHostsDoc.stdout, /^Drift check: [1-9]\d* issue\(s\) detected$/m);
+});
+
+test('reinstall previews and upgrades legacy defaults without rewriting custom rules or project notes', t => {
+  const home = temporaryHome(t);
+  const file = path.join(home, storeDir, 'cache', 'policy.md');
+  const legacyScope = 'Handle simple questions and edits to 1–2 files directly on main.';
+  const raw = [
+    '# Routing', '- Preset: balanced', '- Hosts: none', '- Scope Gate: ' + legacyScope,
+    '- Gate 2 Review: Ask the maintainer.', '<!-- keep my note -->',
+    '## Project Overrides', '- repo: preset=quality-first', 'Local notes',
+  ].join('\r\n');
+  fixture(file, raw);
+  const preview = runCli(home, ['install', '--dry-run']);
+  assert.equal(preview.status, 0, preview.stderr);
+  assert.match(preview.stdout, /Would upgrade legacy policy defaults/);
+  assert.equal(read(file), raw);
+  const installed = runCli(home, ['install', '--yes']);
+  assert.equal(installed.status, 0, installed.stderr);
+  assert.equal(read(file), raw.replace(legacyScope, PRESETS.balanced.scopeGate));
+  const again = runCli(home, ['install', '--dry-run']);
+  assert.equal(again.status, 0, again.stderr);
+  assert.doesNotMatch(again.stdout, /Would upgrade legacy|Would write [^\n]*policy\.md/i);
 });
