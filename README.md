@@ -34,16 +34,16 @@ The installer uses Node.js 22+. Pick your harnesses, policy preset, and model pr
 On top of T3 Code’s multi-harness setup, delegation, and Git worktrees, **t3-lite-orch** adds a **Lead Orchestrator** workflow (`lead` by default), automatic model routing, and verification so your models work together reliably:
 
 - **Lead Orchestrator coordination.**<br>
-  The main agent acts as your lead and coordinator: it sets goals and acceptance criteria, delegates direction briefs (`ROLE: design`) when architecture or target paths need design decisions, delegates code and test implementation, brings in an independent fresh-context reviewer (`ROLE: review`) when risk signals or policy call for it, and coordinates final integration.
+  The main agent acts as your Lead: it sets goals and acceptance criteria, handles clear, self-contained work directly, and delegates when context isolation, independent parallelism, worktree separation, or a different model/provider adds value—bringing in an independent fresh-context reviewer (`ROLE: review`) when risk signals or policy call for it and coordinating final integration.
 
 - **Automatic model routing across your subscriptions.**<br>
-  Stop manually picking models or burning scarce quota on trivial tasks. Work is routed across Antigravity, Claude Code, and Codex using live availability and past outcomes, with automatic failover on quota limits or outages. `lead` is the default signal-based Lead preset with diff-gated review, `quality-first` pairs Lead coordination with always-on independent review and higher effort, and `balanced` or `token-saver` keep more small edits directly on main.
+  Stop manually picking models or burning scarce quota on trivial tasks. Work is routed across Antigravity, Claude Code, and Codex using live availability and past outcomes, with effort-first escalation and automatic failover on quota limits or outages. `lead` (default) pairs judgment-based delegation with diff-gated review, `quality-first` adds higher effort and always-on independent review, `balanced` favors focused direct edits with risk-based review, and `token-saver` keeps work on main unless delegation clearly outweighs handoff cost.
 
 - **Safer parallel worktrees.**<br>
   Independent implementation tasks run in parallel Git worktrees with non-overlapping file ownership, and deterministic checks (`verify`) catch out-of-scope edits or deleted tests while surfacing diff stats and risk signals before integration.
 
-- **Independent review and proof before “done”.**<br>
-  Instead of trusting a self-reported finish, the main lead inspects test diffs and runs checks before integration, and when the active Gate 2 policy triggers (e.g. `verify` risk signals or retries under `lead`, or every code change under `quality-first`), a fresh-context reviewer (`ROLE: review`) separates `BLOCKER` vs `NIT` with at most 2 fix rounds.
+- **Streamlined verification and review before “done”.**<br>
+  Instead of trusting self-reported finishes or running redundant intermediate checks, the Lead runs deterministic Gate 1 (`verify`) on delegated writes and combined integration diffs, directly inspects test diffs and runs tests on the final candidate, and triggers signal-gated Gate 2 fresh-context review (`ROLE: review`, separating `BLOCKER` vs `NIT` with at most 2 fix rounds) when risk signals or policy call for it.
 
 - **Consistent behavior across every harness.**<br>
   Switch between Antigravity, Claude Code, and Codex in T3 Code without losing your routing rules, project overrides, or model history—and tune the policy mid-chat (e.g., “Switch policy to `token-saver`”).
@@ -63,7 +63,7 @@ cd t3-lite-orch
 node bin/cli.mjs install
 ```
 
-In an interactive terminal, use `↑`/`↓`, `Space`, and `Enter` to choose your harnesses, a preset (`lead` by default, or `balanced`, `token-saver`, `quality-first`), and optional `Tight-Quota` and `Prefer` patterns. The picker reads the local T3 Code model cache (`~/.t3/caches/*.json`).
+In an interactive terminal, use `↑`/`↓`, `Space`, and `Enter` to choose your harnesses, a preset (`lead` by default, or `balanced`, `token-saver`, `quality-first`), and optional `Tight-Quota` and `Prefer` patterns. The picker reads the local T3 Code model cache (`~/.t3/caches/*.json`). Reinstalling refreshes the CLI and skills and upgrades unchanged legacy stock policy defaults in `policy.md` while preserving custom rules and `## Project Overrides`.
 
 ```sh
 npx t3-lite-orch install --dry-run  # preview changes
@@ -80,7 +80,14 @@ npx t3-lite-orch doctor             # check the installation
 
 T3 Code can edit `~/.t3-lite-orch/cache/policy.md` in chat. Try “Disable orchestration on Codex only” or “Pause orchestration (`Hosts: none`)”. After a host change, the agent runs `sync` to apply it. Ask for an orchestrator status or model scorecard to see the active policy, model tiers, and recent outcomes.
 
-The preset controls delegation boundaries, reasoning effort limits, and Gate 2 review triggers: `lead` (default: Lead coordinates with signal-based design and diff-gated review triggered by `verify` `riskSignals` or retries), `quality-first` (Lead coordination with always-on independent T2 review for code changes and higher effort), `balanced` (standard routing with 1–2 file direct edits), and `token-saver` (lean effort with up to 3 small files handled on main). Use `Prefer`, `Tight-Quota`, and `Avoid` to tune model selection. For project settings, use `config --repo <path-or-name>` (or add an entry such as `- my-repo: preset=quality-first, prefer=codex/*|antigravity/gemini-*` under `## Project Overrides` in `policy.md`). A linked Git worktree inherits the main checkout’s policy unless it has a path or name override of its own.
+The preset controls delegation judgment, reasoning effort, and Gate 2 review triggers:
+
+- `lead` (default) — Lead coordinates with judgment-based delegation, effort-first escalation, and diff-gated Gate 2 review (`verify` `riskSignals`, retries, or user request).
+- `quality-first` — Lead coordination with higher effort and always-on independent T2 review for code changes.
+- `balanced` — Focused direct edits on main, delegating when parallelism, context isolation, or cross-model routing helps; risk-based review.
+- `token-saver` — Keeps work on main by default, delegating only when parallelism, worktree isolation, or specialized routing clearly outweighs handoff cost; lean effort.
+
+Use `Prefer`, `Tight-Quota`, and `Avoid` to tune model selection. For project settings, use `config --repo <path-or-name>` (or add an entry such as `- my-repo: preset=quality-first, prefer=codex/*|antigravity/gemini-*` under `## Project Overrides` in `policy.md`). A linked Git worktree inherits the main checkout’s policy unless it has a path or name override of its own.
 
 ```sh
 node bin/cli.mjs config
@@ -95,10 +102,10 @@ node bin/cli.mjs config --repo . --unset
 
 ### Delegation and verification
 
-- Under the default `lead` preset, the main agent coordinates the end-to-end flow: goal setting and acceptance criteria → delegated direction brief (`ROLE: design`, skipped when the approach and target files are unambiguous) reviewed and decided by main → delegated code and test implementation (parallel worktrees when independent) → diff-gated fresh-context review (`ROLE: review`, triggered by `verify` `riskSignals`, retries, or user request; always-on for code changes under `quality-first`, classifying `BLOCKER` vs `NIT` with max 2 fix rounds) → final verification and integration coordination.
+- Under the default `lead` preset, the main agent acts as Lead: it sets goals and acceptance criteria, handles clear, self-contained work directly, and delegates when context isolation, independent parallel worktrees, or a different model/provider adds value (using read-only `ROLE: design` briefs when architecture or target paths genuinely benefit from isolated exploration, rather than forcing delegation or design/debug handoffs on every edit).
 - A native subagent can handle simple subtasks with inherited settings. T3 Code’s `delegate_task` supports explicit model and option selection, cross-provider runs, worktree isolation, background runs, and independent review.
-- Routing uses capability tiers (`T0` light, `T1` standard, `T2` flagship for design, complex work, and review, `T3` main lead orchestrator for goal setting, decision review, and integration). Unranked models start at `T1`. See [evaluation and routing rules](templates/orchestrator-skill/references/routing-guide.md) for calibration and eligibility.
-- If an implementation worker returns `BLOCKED` on an out-of-scope dependency or interface conflict, the Lead escalates to `ROLE: design` before re-delegating; if a bug fix attempt fails, recovery switches to `ROLE: debug` (minimal reproducer, call trace, and one hypothesis at a time, returning `BLOCKED` after two failed hypotheses) with higher effort. The [orchestrator skill](templates/orchestrator-skill/SKILL.md) describes the three verification gates.
+- Routing uses capability tiers (`T0` light, `T1` standard, `T2` flagship for design, complex work, and review, `T3` main Lead for goal setting, direct execution, decisions, and integration), escalating reasoning effort before switching models. Unranked models start at `T1`. See [evaluation and routing rules](templates/orchestrator-skill/references/routing-guide.md) for calibration and eligibility.
+- Verification stays lean without redundant intermediate rituals: deterministic Gate 1 (`verify`) checks delegated writes and combined integration diffs, the Lead directly inspects changed test diffs and runs tests on the final candidate, and signal-gated Gate 2 launches a fresh-context T2 reviewer (`ROLE: review`, classifying `BLOCKER` vs `NIT` with max 2 fix rounds) when triggered by `verify` `riskSignals`, retries, user request, or `quality-first`. When work blocks or a fix fails, the Lead raises effort or resolves scope directly first, delegating targeted `ROLE: design` or root-cause `ROLE: debug` work when fresh-context isolation or cross-model routing helps. See the [orchestrator skill](templates/orchestrator-skill/SKILL.md) for the full workflow.
 
 ### CLI reference
 
@@ -149,6 +156,7 @@ node bin/cli.mjs uninstall [--force]   # remove host markers & skills (--force r
 - Zero runtime npm dependencies; zero personal data, secrets, or hardcoded user paths
 - Never reads T3 secret stores; never touches `~/.codex/config.toml` or `mcp_config.json`
 - Blocks writes through unexpected symlinks or paths outside target home
+- Upgrades unchanged legacy stock policy defaults on reinstall while preserving custom rules and `## Project Overrides`
 - Preserves original `<file>.t3orch.bak` backups across reinstalls, config updates, and uninstalls
 - Self-test: `npm test` (isolated temp-home unit & E2E tests including arrow-key UI and symlink safety)
 
