@@ -107,6 +107,8 @@ node bin/cli.mjs config --repo . --unset
 - 사용자가 알려준 쿼터와 확인 가능한 한도만 참고합니다. CLI가 계정의 잔여량을 자동 조회하지는 않습니다. [라우팅 가이드](templates/orchestrator-skill/references/routing-guide.md)에 따라 필요할 때만 모델을 비교하며, 주기적인 벤치마크 갱신이나 실패 횟수에 따른 자동 강등은 없습니다.
 - `verify`는 리뷰 판단에 쓸 근거를 제공합니다. 리뷰 범위에는 기준 커밋 이후의 변경, 스테이징 여부와 관계없이 아직 커밋하지 않은 변경, 관련 미추적 파일이 모두 포함됩니다. 이름만 바꾼 작업은 리뷰가 불필요할 수 있지만, 권한 판정 한 줄을 바꾼 작업은 리뷰가 필요할 수 있습니다. 자세한 기준은 [오케스트레이터 스킬](templates/orchestrator-skill/SKILL.md)을 참고하세요.
 
+여러 구독을 활용하는 이유와 평가 계획은 [t3-lite-orch의 역할과 유지 기준](docs/decisions/2026-12-12-orchestration.ko.md)에 정리했습니다.
+
 ### CLI 레퍼런스
 
 ```sh

@@ -107,6 +107,8 @@ node bin/cli.mjs config --repo . --unset
 - Use confirmed limits and user-provided quota information, not guesses. The CLI does not poll accounts or measure remaining quota. Consult [routing evidence](templates/orchestrator-skill/references/routing-guide.md) only when useful; no scheduled benchmark refresh or automatic demotion by failure count.
 - `verify` reports evidence, not a review verdict. Review the full candidate: commits since the base, staged and unstaged changes, and relevant untracked files. A mechanical rename may not need review; a one-line change to authorization might. See the [orchestrator skill](templates/orchestrator-skill/SKILL.md).
 
+See the [design decision and evaluation plan (Korean)](docs/decisions/2026-12-12-orchestration.ko.md) for the rationale behind multi-model routing and the evidence needed to keep it.
+
 ### CLI reference
 
 ```sh
