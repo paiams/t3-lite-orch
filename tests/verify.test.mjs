@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, realpathSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, truncateSync, writeFileSync, rmSync, symlinkSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -395,6 +395,70 @@ test('requires explicit untracked exclusions and still checks staged, committed,
   const modifiedTracked = verify({ ...options, base: trackedBase });
   assert.equal(modifiedTracked.ok, false);
   assert.deepEqual(modifiedTracked.outOfScope, ['.serena/project.yml']);
+});
+
+test('an untracked replacement cannot hide a committed skip from strict verification', t => {
+  const { git, put, commit, verify } = fixture(t);
+  put('base', 'base');
+  commit();
+  put('new.test.js', 'test.skip("committed", fn);\n');
+  commit();
+  git('rm', '--cached', 'new.test.js');
+  put('new.test.js', 'test.only("local", fn);\n');
+  const options = { base: 'HEAD~1' };
+  assert.deepEqual(verify(options).testWarnings.map(w => w.rule), ['focus-marker', 'skip-marker']);
+  put('new.test.js', 'test("local", fn);\n');
+  assert.equal(verify(options).ok, true);
+  assert.equal(verify({ ...options, strict: true }).ok, false);
+});
+
+test('a large tracked binary needs no buffered blob to report its replacement', t => {
+  const { repo, put, commit, verify } = fixture(t);
+  put('asset.bin', '');
+  truncateSync(path.join(repo, 'asset.bin'), 129 * 1024 * 1024);
+  commit();
+  put('asset.bin', 'small\n');
+  const result = verify();
+  assert.equal(result.ok, true);
+  assert.equal(result.diffStats.binaryFiles, 1);
+  assert.deepEqual(result.riskSignals, ['binary-code-change']);
+});
+
+test('replacing a directory with a file preserves deleted source churn', t => {
+  const { git, put, commit, verify } = fixture(t);
+  put('src/a/big.js', 'old\n'.repeat(100));
+  commit();
+  git('rm', '-r', 'src/a');
+  put('src/a', 'replacement\n');
+  git('add', 'src');
+  const result = verify();
+  assert.equal(result.diffStats.sourceDeletedLines, 100);
+  assert.equal(result.diffStats.sourceAddedLines, 1);
+  assert.ok(result.riskSignals.includes('source-churn>=80'));
+});
+
+test('unavailable advisory stats do not mask Gate 1 or change its exit code', t => {
+  const { repo, git, put, commit } = fixture(t);
+  put('source.js', 'old\n');
+  commit();
+  git('rm', '--cached', 'source.js');
+  put('source.js', 'new\n');
+  put('new.test.js', 'test.skip("local", fn);\n');
+  const temp = path.join(repo, 'source.js');
+  const cli = fileURLToPath(new URL('../bin/cli.mjs', import.meta.url));
+  const run = (...args) => spawnSync(process.execPath, [cli, 'verify', '--repo', repo, ...args], {
+    encoding: 'utf8', env: { ...process.env, TMPDIR: temp, TEMP: temp, TMP: temp },
+  });
+  const normal = run();
+  assert.equal(normal.status, 0, normal.stderr);
+  assert.match(normal.stdout, /Diff stats: unavailable/);
+  const strict = run('--strict', '--json');
+  assert.equal(strict.status, 1, strict.stderr);
+  const report = JSON.parse(strict.stdout);
+  assert.equal(report.diffStats, null);
+  assert.ok(report.diffStatsError);
+  assert.deepEqual(report.riskSignals, ['test-warnings']);
+  assert.equal(report.testWarnings[0].rule, 'skip-marker');
 });
 
 test('counts net changes once across commit, index and worktree', t => {

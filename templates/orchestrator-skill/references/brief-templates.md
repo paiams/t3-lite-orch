@@ -1,6 +1,6 @@
 # Optional Worker Briefs
 
-Workers receive only the task text. Include the context they need to finish and verify the work.
+T3 delegates and fresh-context native workers receive only the task text from the parent. Include the context they need to finish and verify the work.
 
 ## Implementation or test
 
@@ -58,7 +58,10 @@ parallel work, identify disjoint owned paths and dependencies.
 [DELEGATED WORKER]
 ROLE: review
 
-Review <absolute root and base..head> against <goal and acceptance criteria>.
+Review <absolute checkout root> against <goal and acceptance criteria>.
+Include commits from <base SHA> through HEAD, staged and unstaged changes,
+and relevant untracked files, even if HEAD equals the base.
+Distinguish pre-existing changes: <paths and baseline, or none>.
 Evidence: <verify output, changed test files, and test results>.
 Work read-only and clean up any processes you start. Check for regressions,
 scope violations, and weakened, skipped, or bypassed tests in the test diff.
@@ -69,7 +72,7 @@ and applied fixes in a fresh task.
 
 ## Retry context
 
-Add this to a fresh delegation brief.
+If re-delegating, include the failure evidence and what has changed.
 
 ```text
 Attempt: <current attempt> of 3
@@ -80,7 +83,7 @@ Correction: <new information or changed approach>
 
 ## Debug
 
-Use the implementation brief for a fix or the research brief for a read-only investigation.
+Invoke `delegate_task` with `role: "implementation"` for a fix or `role: "research"` for a read-only investigation.
 
 ```text
 [DELEGATED WORKER]

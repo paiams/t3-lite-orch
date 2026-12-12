@@ -174,6 +174,9 @@ test('multi-host install and live config updates connect/disconnect harnesses cl
   assert.match(read(path.join(home, '.codex/AGENTS.md')), /t3-autonomous-orchestrator:start/);
   assert.equal(read(path.join(home, '.claude/skills', orchestrator.skillName, 'SKILL.md')), expectedSkill);
   assert.equal(read(path.join(home, '.agents/skills', orchestrator.skillName, 'SKILL.md')), expectedSkill);
+  const routing = read(path.join(home, '.agents/skills', orchestrator.skillName, 'references/routing-guide.md'));
+  assert.match(routing, /fork_turns: "none".*reasoning_effort/);
+  assert.match(routing, /target\.options\.reasoningEffort/);
 
   // config --show prints saved policy
   const shown = runCli(home, ['config', '--show']);
@@ -1223,4 +1226,18 @@ test('reinstall previews and upgrades legacy defaults without rewriting custom r
   const again = runCli(home, ['install', '--dry-run']);
   assert.equal(again.status, 0, again.stderr);
   assert.doesNotMatch(again.stdout, /Would upgrade legacy|Would write [^\n]*policy\.md/i);
+});
+
+test('reinstall upgrades v1.0.1 quality-first defaults and preserves custom effort', t => {
+  const home = temporaryHome(t);
+  const file = path.join(home, storeDir, 'cache', 'policy.md');
+  const scopeGate = 'Delegate multi-file work early and verify with independent review.';
+  const reviewPolicy = 'Require independent T2 review for all non-trivial multi-file or behavior-changing edits.';
+  const raw = ['- Preset: quality-first', '- Hosts: none', '- Scope Gate: ' + scopeGate,
+    '- Effort Policy: Ask before escalating.', '- Gate 2 Review: ' + reviewPolicy].join('\n');
+  fixture(file, raw);
+  const installed = runCli(home, ['install', '--yes']);
+  assert.equal(installed.status, 0, installed.stderr);
+  const defaults = PRESETS['quality-first'];
+  assert.equal(read(file), raw.replace(scopeGate, defaults.scopeGate).replace(reviewPolicy, defaults.reviewPolicy));
 });

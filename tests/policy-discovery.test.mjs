@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { DEFAULT_POLICY, PRESETS, VALID_HOSTS, normalizeHosts, normalizeList, normalizePolicy, parsePolicyMd, projectKey, removeProjectOverride, renderPolicyMd, resolvePolicyForProject, setProjectOverride, updatePolicyProjectOverridesMd } from '../src/policy.mjs'
+import { DEFAULT_POLICY, PRESETS, VALID_HOSTS, normalizeHosts, normalizeList, normalizePolicy, parsePolicyMd, projectKey, removeProjectOverride, renderPolicyMd, resolvePolicyForProject, setProjectOverride, updatePolicyProjectOverridesMd, upgradeLegacyPolicyMd } from '../src/policy.mjs'
 import { SUPPORTED_HOSTS, buildModelChoiceItems, discoverHosts, discoverT3Providers, getDefaultHosts } from '../src/t3-discovery.mjs'
 
 function tempHome(t) {
@@ -562,9 +562,10 @@ test('rejects newlines in project keys, splits newline-delimited list items clea
   assert.deepEqual(parsePolicyMd(updatedSpaced), addedSecond)
 })
 
-test('lead gates review on signals while quality-first always reviews code at higher effort', () => {
-  assert.match(PRESETS.lead.reviewPolicy, /when verify reports any risk signal, after any retry \(Attempt >= 2\), or on user request/)
-  assert.match(PRESETS.lead.effortPolicy, /T2 .*medium–high/)
+test('lead treats signals as evidence while quality-first still requires review', () => {
+  assert.match(PRESETS.lead.reviewPolicy, /user request.*required.*remaining risk/)
+  assert.match(PRESETS.lead.reviewPolicy, /signals and retries are evidence, not triggers/i)
+  assert.doesNotMatch(PRESETS.lead.effortPolicy, /T[012]/)
   assert.match(PRESETS['quality-first'].reviewPolicy, /^Always delegate independent fresh-context T2 review .* for code changes/)
   assert.match(PRESETS['quality-first'].effortPolicy, /T2: high–xhigh/)
 })
@@ -583,4 +584,35 @@ test('legacy stock rules inherit current defaults only for their own preset', ()
   const effortPolicy = 'T0: low. T1: low–medium. T2 (design, complex implementation, review): medium–high. Escalate effort before switching models.'
   assert.deepEqual(normalizePolicy({ effortPolicy }), DEFAULT_POLICY)
   assert.equal(normalizePolicy({ preset: 'lead', scopeGate: oldScopes.balanced }).scopeGate, oldScopes.balanced)
+})
+
+test('early lead rules inherit current defaults and preserve custom effort', () => {
+  const scopeGate = 'Main sets goals, reviews delegated direction briefs, and coordinates integration. Delegate design, code edits, and review; handle only pure Q&A, policy edits, or trivial 1-2 line fixes directly.'
+  const effortPolicy = 'T0: low. T1: low–medium. T2 (design, complex implementation, review): medium–high. Escalate effort before switching models.'
+  const reviewPolicy = 'Always delegate independent fresh-context review (prefer a different model family from the implementer) for code changes; separate BLOCKER vs NIT and cap fix loops at 2 rounds.'
+  assert.deepEqual(normalizePolicy({ preset: 'lead', scopeGate, effortPolicy, reviewPolicy }), DEFAULT_POLICY)
+  const custom = 'Use high effort for releases.'
+  assert.deepEqual(normalizePolicy({ preset: 'lead', scopeGate, effortPolicy: custom, reviewPolicy }), { ...DEFAULT_POLICY, effortPolicy: custom })
+  const raw = `- Scope Gate: ${scopeGate}`
+  assert.equal(upgradeLegacyPolicyMd(raw, 'unknown'), raw)
+})
+
+test('quality-first upgrades its stock scope without overriding custom effort and review', () => {
+  const scope = 'Main acts as Lead and handles focused work directly. Delegate when context isolation, parallel work, or a different model perspective helps. Always delegate independent fresh-context T2 review for code changes with higher reasoning effort.'
+  const policy = { preset: 'quality-first', effortPolicy: 'Use medium.', reviewPolicy: 'Review on request.' }
+  const expected = renderPolicyMd(policy)
+  const legacy = expected.replace(/- Scope Gate: .*/, '- Scope Gate: ' + scope)
+  assert.doesNotMatch(expected, /Always delegate|higher reasoning effort/)
+  assert.equal(upgradeLegacyPolicyMd(legacy, policy.preset), expected)
+  assert.deepEqual(parsePolicyMd(legacy), { ...DEFAULT_POLICY, ...policy })
+})
+
+test('lead migrates diff-gated review and tiered effort without changing model preferences', () => {
+  const effort = 'T0: low. T1: low–medium. T2 (design, complex implementation, review): medium–high. Escalate supported reasoning effort before adding instructions or switching models.'
+  const review = 'Delegate independent fresh-context T2 review (prefer a different model family from the implementer) when verify reports any risk signal, after any retry (Attempt >= 2), or on user request; separate BLOCKER vs NIT and cap fix loops at 2 rounds.'
+  const raw = `- Preset: lead\n- Effort Policy: ${effort}\n- Gate 2 Review: ${review}\n- Prefer: codex/example\n- Avoid: other/*`
+  const upgraded = upgradeLegacyPolicyMd(raw, 'lead')
+  assert.equal(upgraded, raw.replace(effort, PRESETS.lead.effortPolicy).replace(review, PRESETS.lead.reviewPolicy))
+  assert.deepEqual(parsePolicyMd(raw), parsePolicyMd(upgraded))
+  assert.equal(upgradeLegacyPolicyMd(raw, 'balanced'), raw)
 })
