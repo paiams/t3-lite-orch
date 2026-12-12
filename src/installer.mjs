@@ -7,7 +7,7 @@ import { extractMarkerBlock, removeMarkerBlock, upsertMarkerBlock } from './conf
 import {
   DEFAULT_POLICY,
   PRESETS,
-  normalizeList,
+  PROJECT_FIELDS,
   normalizePolicy,
   parsePolicyMd,
   projectKey,
@@ -15,8 +15,10 @@ import {
   renderPolicyMd,
   resolvePolicyForProject,
   setProjectOverride,
+  updatePolicyFieldsMd,
   updatePolicyProjectOverridesMd,
   upgradeLegacyPolicyMd,
+  workerCandidates,
 } from './policy.mjs';
 import { selectMany, selectOne } from './prompt-ui.mjs';
 import {
@@ -87,7 +89,7 @@ function mainWorktreePath(project) {
 }
 
 function hasExplicitPolicyFlags(options) {
-  return ['preset', 'hosts', 'prefer', 'tightQuota', 'avoid'].some(k => options[k] !== undefined);
+  return options.hosts !== undefined || PROJECT_FIELDS.some(k => options[k] !== undefined);
 }
 
 function mergeCustomOptions(baseItems, existingValues) {
@@ -166,14 +168,7 @@ async function runWizard({ home, currentPolicy, stdin, stdout }) {
     console.log('No active T3 Code model cache detected; skipping model picker (run "t3-lite-orch config" later to pick models).');
   }
 
-  return normalizePolicy({
-    preset,
-    hosts,
-    prefer,
-    tightQuota,
-    avoid: currentPolicy?.avoid ?? [],
-    ...(currentPolicy?.projects ? { projects: currentPolicy.projects } : {}),
-  });
+  return { preset, hosts, prefer, tightQuota };
 }
 
 async function run(mode, options = {}) {
@@ -636,18 +631,17 @@ async function run(mode, options = {}) {
     }
   }
 
-  function applyPolicyFlags(basePolicy) {
+  function applyPolicyFlags(basePolicy, wizard) {
+    const flags = { ...options, ...wizard };
     const next = { ...basePolicy };
-    if (options.preset !== undefined) {
-      next.preset = options.preset;
+    if (flags.preset !== undefined && (!wizard || flags.preset !== basePolicy.preset)) {
       delete next.scopeGate;
       delete next.effortPolicy;
       delete next.reviewPolicy;
     }
-    if (options.hosts !== undefined) next.hosts = normalizeList(options.hosts);
-    if (options.prefer !== undefined) next.prefer = normalizeList(options.prefer);
-    if (options.tightQuota !== undefined) next.tightQuota = normalizeList(options.tightQuota);
-    if (options.avoid !== undefined) next.avoid = normalizeList(options.avoid);
+    for (const key of ['hosts', ...PROJECT_FIELDS]) {
+      if (flags[key] !== undefined) next[key] = flags[key];
+    }
     return normalizePolicy(next);
   }
 
@@ -943,15 +937,23 @@ async function run(mode, options = {}) {
 
   if (mode === 'config') {
     const rawExisting = read(policyFile);
-    const existing = loadExistingPolicy();
+    const existing = loadExistingPolicy({ requireHosts: options.candidates !== undefined });
+    if (options.candidates !== undefined && !existing) throw Error('No policy.md found at ' + policyFile);
     if (show) {
       if (rawExisting) {
         if (options.repo) {
           const project = path.resolve(options.repo);
           const toplevel = existing.projects ? resolveRepoRoot(project) : project;
           const mainWorktree = existing.projects && mainWorktreePath(toplevel);
-          const fallbacks = [toplevel !== project ? toplevel : null, mainWorktree].filter(Boolean);
-          console.log(renderPolicyMd(resolvePolicyForProject(existing, project, { mainWorktree: fallbacks, canonicalPath })).trimEnd());
+          const effective = resolvePolicyForProject(existing, toplevel, { mainWorktree, canonicalPath });
+          const lines = [renderPolicyMd(effective).trimEnd()];
+          if (options.candidates !== undefined) {
+            const { eligible, fallback } = workerCandidates(effective, options.candidates);
+            lines.push('', '## Supplied candidates (Hosts, Allow, Avoid and Fallback only)', '',
+              '- Within policy: ' + (eligible.join(', ') || 'none'),
+              '- Worker replacements: ' + (fallback.join(', ') || 'none'));
+          }
+          console.log(lines.join('\n'));
         } else {
           console.log(rawExisting.trimEnd());
         }
@@ -964,11 +966,10 @@ async function run(mode, options = {}) {
     const base = existing || normalizePolicy({ ...DEFAULT_POLICY, hosts: getDefaultHosts(home, discoverT3Providers(home)) });
     if (options.repo !== undefined) {
       const patch = {};
-      if (options.preset !== undefined) patch.preset = options.preset;
-      if (options.prefer !== undefined) patch.prefer = options.prefer;
-      const tightQuota = options.tightQuota !== undefined ? options.tightQuota : options['tight-quota'];
-      if (tightQuota !== undefined) patch.tightQuota = tightQuota;
-      if (options.avoid !== undefined) patch.avoid = options.avoid;
+      for (const key of PROJECT_FIELDS) {
+        if (options[key] !== undefined) patch[key] = options[key];
+      }
+      if (patch.tightQuota === undefined && options['tight-quota'] !== undefined) patch.tightQuota = options['tight-quota'];
 
       if (options.unset) {
         if (Object.keys(patch).length > 0) {
@@ -1007,9 +1008,7 @@ async function run(mode, options = {}) {
         console.log('Cancelled.');
         return { cancelled: true };
       }
-      nextPolicy = wizardPolicy.preset === base.preset
-        ? normalizePolicy({ ...base, ...wizardPolicy })
-        : wizardPolicy;
+      nextPolicy = applyPolicyFlags(base, wizardPolicy);
     } else if (explicit) {
       nextPolicy = applyPolicyFlags(base);
     } else {
@@ -1025,7 +1024,7 @@ async function run(mode, options = {}) {
       : undefined;
     const policyExisted = fs.existsSync(policyFile);
     writePolicyAndReconcile({
-      renderedPolicy: renderPolicyMd(nextPolicy),
+      renderedPolicy: updatePolicyFieldsMd(rawExisting, nextPolicy),
       previousRawPolicy: rawExisting,
       policyExisted,
       reconcile: shouldReconcileHosts ? () => reconcileHosts(nextPolicy.hosts, { unselected }) : null,
@@ -1067,9 +1066,7 @@ async function run(mode, options = {}) {
         console.log('Cancelled.');
         return { cancelled: true };
       }
-      targetPolicy = wizardPolicy.preset === base.preset
-        ? normalizePolicy({ ...base, ...wizardPolicy })
-        : wizardPolicy;
+      targetPolicy = applyPolicyFlags(base, wizardPolicy);
       shouldWritePolicy = true;
     } else if (explicit) {
       targetPolicy = applyPolicyFlags(existing || normalizePolicy({ ...DEFAULT_POLICY, hosts: defaultHosts }));
@@ -1094,7 +1091,7 @@ async function run(mode, options = {}) {
 
     const policyExisted = fs.existsSync(policyFile);
     writePolicyAndReconcile({
-      renderedPolicy: upgradedPolicy ?? renderPolicyMd(targetPolicy),
+      renderedPolicy: upgradedPolicy ?? updatePolicyFieldsMd(force ? '' : rawExistingPolicy, targetPolicy),
       previousRawPolicy: rawExistingPolicy,
       policyExisted,
       shouldWritePolicy,

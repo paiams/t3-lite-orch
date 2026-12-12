@@ -37,7 +37,7 @@ npx t3-lite-orch install
   리드는 최종 결과와 통합을 책임집니다. 직접 처리하거나, 각 작업에 필요한 맥락과 의존 관계를 보고 병렬로 진행할 일을 나눕니다.
 
 - **연결된 구독 안에서 자동으로 모델 배분.**<br>
-  사용자가 지정한 모델과 쿼터·과금 제한을 따릅니다. 모델을 지정했거나 후보가 하나면 성능 비교를 건너뜁니다. 지정한 모델을 사용할 수 없으면 임의로 바꾸지 않고 알립니다.
+  프로젝트별로 워커에 허용할 모델과 한도 소진 시 재배정을 허용할 모델을 따로 저장합니다. 사용자가 모델을 지정했거나 후보가 하나면 성능 비교를 건너뜁니다. 지정한 모델을 쓸 수 없으면 전환을 보류하고 이유를 알립니다.
 
 - **충돌과 이탈을 막는 안전한 병렬 작업.**<br>
   독립된 구현 작업은 담당 파일이 겹치지 않게 나눠 Git worktree로 병렬 실행합니다. 통합 전에 `verify`로 담당 범위 밖 수정이나 테스트 삭제 여부를 자동으로 걸러내고 변경 규모와 위험 신호를 함께 집계합니다.
@@ -87,7 +87,24 @@ T3 Code 채팅에서 `~/.t3-lite-orch/cache/policy.md`를 바꿀 수 있습니�
 - `balanced` — 집중된 수정은 메인에서 직접 처리하고 병렬 실행, 컨텍스트 격리, 교차 모델 라우팅이 도움이 될 때 위임하며 위험 기반 리뷰를 수행합니다.
 - `token-saver` — 기본적으로 메인에서 직접 작업하고 병렬 실행, worktree 격리, 특화 모델 라우팅의 이점이 인계 비용보다 분명히 클 때만 위임하며 낮은 effort를 유지합니다.
 
-모델은 `Prefer`, `Tight-Quota`, `Avoid`로 조정할 수 있습니다. 프로젝트별 설정은 `config --repo <경로-또는-이름>`으로 관리하거나 `policy.md`의 `## Project Overrides` 아래에 `- my-repo: preset=quality-first, prefer=codex/*|antigravity/gemini-*`처럼 추가합니다. 연결된 Git worktree는 자체 경로나 이름에 맞는 설정이 있으면 우선 적용하고, 없으면 원본 checkout의 정책을 따릅니다.
+### 여러 구독을 쓸 때
+
+[T3 기본 위임](https://t3.codes/docs/subagents)에서는 `@모델`로 워커를 지목하거나 별도 worktree를 사용할 수 있습니다. [프로젝트 설정](https://t3.codes/docs/project-settings)에서는 제공자를 켜고 끌 수 있습니다. 같은 제공자의 여러 계정 중 어떤 모델을 쓸지 매번 지정하고 싶지 않다면 `providerInstanceId/model`을 한 번 저장하세요. 다음 예시의 `one`과 `two`는 가상의 구독 인스턴스입니다.
+
+```sh
+node bin/cli.mjs config --repo . --allow "one/model,two/model" --prefer "one/*"
+# 한도 소진이나 장애 때 two/model로 워커를 재배정해도 될 때만 지정
+node bin/cli.mjs config --repo . --fallback "two/model"
+# one의 한도가 소진됐다고 가정하고 남은 후보를 오프라인으로 확인
+node bin/cli.mjs config --show --repo . --candidates "two/model,other/model"
+```
+
+이 예시에서는 `Within policy`와 `Worker replacements`에 모두 `two/model`만 남습니다. `Fallback`을 저장하기 전에는 대체 후보가 없습니다. `--candidates`는 입력한 ID에 `Hosts: none`, `Allow`, `Avoid`, `Fallback`을 적용합니다. 대화에서 지목한 모델이나 정책에 문장으로 적은 제약은 리드가 따로 확인합니다. 잔여량은 [T3 한도 화면](https://t3.codes/docs/usage)이나 사용자가 알려 준 정보를 참고하세요. CLI는 계정을 조회하거나 과금을 통제하거나 워커를 실행하지 않습니다.
+
+- `Allow`는 워커를 지정한 ID로 한정합니다. 생략하면 기존 정책을 따릅니다. `Fallback`은 자동 선택한 워커가 한도나 장애로 멈췄을 때 쓸 수 있는 대체 대상입니다. 생략하면 사전 승인이 없습니다. 두 항목 모두 정확한 ID만 받습니다. `none`은 해당 동작을 막고 `inherit`는 현재 범위의 설정만 지웁니다.
+- `Prefer`는 선호도, `Tight-Quota`는 아껴 쓸 대상, `Avoid`는 자동 선택에서 제외할 대상입니다. 이 세 항목에는 `one/*`, `one/model-*` 같은 패턴도 쓸 수 있습니다. 사용자가 지목한 모델은 고정됩니다. 호스트가 전환을 금지하거나 자료 전달 권한이나 추가 비용이 불분명하면 대체하지 않습니다.
+- `--repo`를 생략하면 전역에 적용합니다. 프리셋과 선호도는 Git 루트 경로, 이름 순으로 찾고 연결된 worktree에 해당 설정이 없으면 원본 checkout을 확인합니다. `Allow`와 `Fallback`은 전역·원본·worktree에서 경로와 이름에 일치하는 목록을 항목별로 교차해 적용합니다. 프리셋을 바꿔도 유지할 모델 제한은 `Scope Gate` 문장과 별개로 `--allow`에 지정하세요.
+- 정책 파일을 직접 편집할 때 전역 `Allow`와 `Fallback`은 첫 하위 제목 위에 한 번씩만 씁니다. `## Project Overrides` 아래에는 `- my-repo: allow=one/model|two/model, fallback=two/model`처럼 프로젝트마다 한 줄로 적습니다.
 
 ```sh
 node bin/cli.mjs config
@@ -100,14 +117,15 @@ node bin/cli.mjs config --repo . --preset quality-first --prefer "codex/*"
 node bin/cli.mjs config --repo . --unset
 ```
 
-### 위임과 검증
+### 위임, 중단과 검증
 
-- 워커에게 목표, 작업 범위, 완료 조건을 전달하고 방법은 맡깁니다. 국소적인 오류는 가능하면 직접 고치고, 한 방법이 막히면 접근을 바꾸거나 독립적인 작업을 계속합니다. 같은 작업의 위임은 총 세 번까지 시도합니다.
-- 모델이 하나여도 워커별로 추론 강도를 고릅니다. 리드가 `persistent`여도 단순 대조에는 고정 강도를 쓰고, 반복 실험이 필요한 워커에만 Persistent를 고려합니다. Codex에서 전체 대화를 물려받으면 추론 강도도 상속되므로, 강도를 바꾸려면 새 맥락에서 명시적으로 지정해야 합니다. T3 Code의 `delegate_task`는 옵션 지정, 다른 프로바이더 호출, worktree 격리, 백그라운드 실행, 독립 리뷰를 지원합니다.
-- 사용자가 알려준 쿼터와 확인 가능한 한도만 참고합니다. CLI가 계정의 잔여량을 자동 조회하지는 않습니다. [라우팅 가이드](templates/orchestrator-skill/references/routing-guide.md)에 따라 필요할 때만 모델을 비교하며, 주기적인 벤치마크 갱신이나 실패 횟수에 따른 자동 강등은 없습니다.
+- 실험 결과에 따라 다음 판단이 달라지면 같은 맥락에서 이어 갑니다. 독립된 조사나 겹치지 않는 구현은 인계 비용을 감안해 리드가 자율적으로 나눕니다. 새 근거가 있어야 재시도하며 같은 작업의 위임은 최대 세 번입니다.
+- 모델이 하나여도 [워커마다 추론 강도와 맥락](templates/orchestrator-skill/references/routing-guide.md)을 고릅니다. 단순 대조에는 고정 강도를 쓰고, 반복 관찰로 판단이 달라지는 워커나 결과를 종합하는 리드에만 `persistent`를 고려합니다. Codex 전체 대화 분기는 강도도 상속합니다. 다른 강도는 새 맥락에서 지정하고 T3 위임에는 지원되는 옵션과 필요한 근거를 전달합니다.
+- **워커가 멈추면** 리드는 기존 실행이 종료됐는지 확인하고 원래 기준 커밋과 담당 경로로 부분 변경을 검사합니다. 검증한 결과를 보존하고, 허용된 대상에 남은 질문과 필요한 근거만 넘깁니다. 대체할 수 없으면 막힌 이유와 재개 지점을 남깁니다.
+- **리드가 멈추면** 호스트나 사용자가 재개해야 합니다. [T3의 대화 인계](https://t3.codes/docs/portable-handoffs)에는 긴 기록의 일부나 첨부 파일이 빠질 수 있습니다. 반복 비용이 큰 작업은 도중에 제약, 마지막 검증 결과, 산출물 위치, 남은 질문을 [짧은 진행 기록](templates/orchestrator-skill/references/brief-templates.md#checkpoint)으로 대화에 남깁니다. 재개하면 현재 정책과 실제 변경, 실행 중인 작업을 먼저 대조합니다.
 - `verify`는 리뷰 판단에 쓸 근거를 제공합니다. 리뷰 범위에는 기준 커밋 이후의 변경, 스테이징 여부와 관계없이 아직 커밋하지 않은 변경, 관련 미추적 파일이 모두 포함됩니다. 이름만 바꾼 작업은 리뷰가 불필요할 수 있지만, 권한 판정 한 줄을 바꾼 작업은 리뷰가 필요할 수 있습니다. 자세한 기준은 [오케스트레이터 스킬](templates/orchestrator-skill/SKILL.md)을 참고하세요.
 
-여러 구독을 활용하는 이유와 평가 계획은 [t3-lite-orch의 역할과 유지 기준](docs/decisions/2026-12-12-orchestration.ko.md)에 정리했습니다.
+모의 후보 점검으로는 실제 재지시 횟수나 비용 절감 효과를 알 수 없습니다. 핵심 정책과 검증만 남긴 C+가 전체 구성의 효과를 유지하는지는 [비교 실험에서 검증할 가설](docs/decisions/2026-12-12-orchestration.ko.md)입니다.
 
 ### CLI 레퍼런스
 
@@ -130,6 +148,9 @@ node bin/cli.mjs uninstall [--force]   # 하네스 마커·스킬 제거 (--forc
 | `--json` | 검증 결과를 JSON으로 출력 |
 | `--preset <name>` | `lead` \| `balanced` \| `token-saver` \| `quality-first` |
 | `--hosts <csv>` | 연결할 하네스 목록 (`antigravity,claude,codex`) 또는 `none` |
+| `--allow <csv>` | 워커에 허용할 정확한 인스턴스/모델 ID, `none` 또는 `inherit` |
+| `--fallback <csv>` | 한도·장애 시 워커 대체를 사전 승인한 ID, `none` 또는 `inherit` |
+| `--candidates <csv>` | 제공한 후보 ID 또는 `none`을 읽기 전용으로 점검 (`config --show --repo` 전용) |
 | `--prefer <csv>` | 우선 사용할 모델/프로바이더 (예: `codex/*`) |
 | `--tight-quota <csv>` | 아껴 쓸 모델/프로바이더 (예: `antigravity/claude-*`) |
 | `--avoid <csv>` | 자동 선택에서 제외할 모델/프로바이더 |

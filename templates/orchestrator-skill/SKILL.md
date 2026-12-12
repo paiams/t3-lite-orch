@@ -4,7 +4,7 @@ description: >-
   Use in top-level T3 Code threads with orchestrator_capabilities and
   delegate_task when delegation is requested or context isolation,
   independent parallel work, worktree separation, another model or provider,
-  or policy-gated review would help.
+  policy-gated review or recovery of interrupted work would help.
 ---
 
 # T3 Lead Orchestrator
@@ -13,13 +13,20 @@ Own the goal, acceptance criteria, integration, and final result. Children compl
 
 ## Choose the work split
 
-Work directly unless delegation is requested, required, or offers a concrete advantage such as independent context, parallelism, checkout isolation, or another model. Split by the context and dependencies each part needs, not fixed roles. Give workers the goal, relevant constraints, completion criteria, and evidence to return. Leave the method open and invite workers to flag assumptions contradicted by evidence. See [optional briefs](./references/brief-templates.md).
+Keep a feedback loop in one context when each observation changes the next decision. Within host and project rules, delegate when requested or required, or on your own when parallel work, independent evidence, checkout isolation or another model justifies the handoff. Split by dependencies. Give each worker the goal, constraints, acceptance criteria and evidence to return. Leave the method open and invite contrary evidence. See [optional briefs](./references/brief-templates.md).
 
-Before delegating, use the [routing guide](./references/routing-guide.md) to choose each child's reasoning effort, including native subagents. Explicitly set a different effort when the task warrants it. For T3 delegation, check `orchestrator_capabilities`. Honor model restrictions and spending limits. A sole or explicit model skips ranking, not effort selection.
+Use the [routing guide](./references/routing-guide.md) for every child, including native workers and replacements. Check `orchestrator_capabilities` for T3 delegation. Choose context and effort together even with a single eligible model. Carry forward the user's model, spending, data and approval limits. If the policy cannot be resolved, hold delegation.
 
 ## Protect existing work
 
 Before delegating writes, check repository rules and `git status --porcelain --untracked-files=all`. Record the base commit, owned paths and pre-existing changes. Use disjoint ownership and T3 worktrees for independent parallel writes. Worktrees omit uncommitted prerequisites: work directly if shared edits cannot be isolated, or obtain permission to commit prerequisites first. In worktrees, commit only explicitly named owned files; leave pushing to the Lead. Preserve unrelated changes and ask before destructive actions.
+
+## Continue interrupted work
+
+When redoing work would be costly, leave a short [checkpoint](./references/brief-templates.md#checkpoint) in the current thread at a meaningful milestone. A hard stop can prevent a final update. Keep secrets and private context out of shared caches.
+
+- **Worker interrupted, Lead running.** Identify the failure. Follow the host's completion instructions. Cancel any T3 delegate being replaced with `task_cancel` if still active. Confirm the old writer has stopped before another takes over. Check partial writes with Gate 1 in the original checkout against its recorded base and ownership. Preserve verified results and flag unchecked edits. Give an authorized successor only the remaining goal, constraints and necessary evidence. A fresh worktree omits uncommitted edits. If no permitted route remains, report the blocker and checkpoint.
+- **Lead interrupted.** Only the host or user can restart or resume it. On authorized resumption, recover the goal and constraints from the thread, check current policy, outstanding tasks and actual checkout state against the checkpoint. Recheck stale evidence and continue from the last confirmed result. Honor cancellations and pending approvals.
 
 ## Verify the result
 
@@ -29,6 +36,6 @@ The full candidate includes changes since the base commit, staged and unstaged e
 - When integration changes the candidate, verify the combined diff against the integration base without the worker-specific `--owned` list. Run relevant tests on the final candidate. If fixes change the evidence, rerun affected checks only.
 - **Gate 2.** Honor user and project requirements and the effective `Gate 2 Review` rule. Under the default `lead` policy, judge remaining risk from the diff and test coverage, not flags or retries alone. Missing stats do not mean low risk. For independent review, give a fresh read-only reviewer the full candidate, acceptance criteria and evidence. Resolve blockers and recheck affected behavior.
 
-If a method fails, change approach within scope. Fix local issues directly or re-delegate with specific failure evidence and a changed approach (at most three delegated attempts per unit). Follow the T3 retry protocol. If a dependency blocks part of the goal, finish independent work and report the gap. Ask before substituting a different outcome.
+Fix local issues directly when feasible. Retry only when a changed approach, input or authorized route could change the outcome. Respect host retry rules and the ceiling of three delegated attempts per unit. Finish independent work and report any gap. Ask before substituting a different outcome.
 
 Report results, meaningful limitations and child thread links. Mention any model substitution or unmet requirement.

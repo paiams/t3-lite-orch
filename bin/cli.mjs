@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util';
 import { runConfig, runDoctor, runInstall, runSync, runUninstall } from '../src/installer.mjs';
-import { PRESETS, normalizeHosts } from '../src/policy.mjs';
+import { PRESETS, PROJECT_FIELDS, normalizeHosts } from '../src/policy.mjs';
 import { runVerify } from '../src/verify.mjs';
 
 class UsageError extends Error {}
@@ -12,6 +12,9 @@ const usage = [
   '  --target-home PATH          Install/configure in a custom home directory',
   '  --preset NAME               lead | balanced | token-saver | quality-first',
   '  --hosts LIST                Comma-separated hosts: antigravity,claude,codex',
+  '  --allow LIST                Limit workers to exact provider/model IDs (CSV, none, or inherit)',
+  '  --fallback LIST             Preapprove worker replacements on quota/outage (exact IDs, none, or inherit)',
+  '  --candidates LIST           Check supplied IDs offline (config --show --repo only)',
   '  --prefer LIST               Comma-separated preferred models/providers (e.g. codex/*)',
   '  --tight-quota LIST          Comma-separated tight-quota models/providers',
   '  --avoid LIST                Comma-separated models/providers to exclude',
@@ -45,7 +48,8 @@ try {
   if (!Object.hasOwn(commands, cmd)) throw new UsageError('Unknown command ' + cmd);
 
   const boolFlags = ['dry-run', 'force', 'skip-t3-sync', 'interactive', 'show', 'json', 'unset', 'strict'];
-  const stringFlags = ['target-home', 'preset', 'hosts', 'prefer', 'tight-quota', 'avoid', 'repo', 'base', 'owned', 'ignore'];
+  const projectOverrideFields = PROJECT_FIELDS.map(key => key === 'tightQuota' ? 'tight-quota' : key);
+  const stringFlags = ['target-home', ...projectOverrideFields, 'hosts', 'candidates', 'repo', 'base', 'owned', 'ignore'];
   const { values } = parseArgs({
     args,
     options: {
@@ -61,10 +65,9 @@ try {
   } else {
     const common = ['target-home', 'skip-t3-sync'];
     const writes = [...common, 'dry-run'];
-    const configure = [...writes, 'preset', 'hosts', 'prefer', 'tight-quota', 'avoid', 'interactive', 'yes'];
-    const projectOverrideFields = ['preset', 'prefer', 'tight-quota', 'avoid'];
+    const configure = [...writes, ...projectOverrideFields, 'hosts', 'interactive', 'yes'];
     const configAllowed = values.show
-      ? ['target-home', 'show', 'repo']
+      ? ['target-home', 'show', 'repo', ...(values.repo !== undefined ? ['candidates'] : [])]
       : values.repo !== undefined
         ? ['target-home', 'dry-run', 'repo', ...projectOverrideFields, 'unset']
         : configure;
@@ -86,7 +89,7 @@ try {
         throw new UsageError('Cannot combine --unset with project override fields');
       }
       if (!values.unset && !hasOverrideField) {
-        throw new UsageError('Specify --show, --unset, or at least one project override option (--preset, --prefer, --tight-quota, --avoid) with --repo');
+        throw new UsageError('Specify --show, --unset, or at least one project override option (--' + projectOverrideFields.join(', --') + ') with --repo');
       }
     }
     if (values.preset !== undefined && !Object.hasOwn(PRESETS, values.preset)) {

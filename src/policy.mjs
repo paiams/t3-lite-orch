@@ -71,8 +71,32 @@ const legacyDefaults = {
 
 export const DEFAULT_POLICY = { preset: 'lead', hosts: ['antigravity'], prefer: [], tightQuota: [], avoid: [] }
 
+const workerLimits = ['allow', 'fallback']
+export const PROJECT_FIELDS = ['preset', ...workerLimits, 'prefer', 'tightQuota', 'avoid']
+
 function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && [Object.prototype, null].includes(Object.getPrototypeOf(value))
+}
+
+function exactModels(input, field, separator = ',') {
+  const values = Array.isArray(input) ? input : [input]
+  if (values.some(value => typeof value !== 'string')) throw new Error('Invalid model list for ' + field)
+  const ids = values.flatMap(value => value.split(separator)).map(id => id.trim())
+  if (ids.length === 1 && /^none$/i.test(ids[0])) return []
+  if (ids.some(id => !/^[^/*\s,;|=]+(?:\/[^/*\s,;|=]+)+$/.test(id))) {
+    throw new Error('Expected exact provider/model IDs or none for ' + field)
+  }
+  return [...new Set(ids)]
+}
+
+function eligibleWorker(policy, id) {
+  if (!policy.hosts.length || (policy.allow && !policy.allow.includes(id))) return false
+  return !policy.avoid.some(pattern => pattern.endsWith('*') ? id.startsWith(pattern.slice(0, -1)) : id === pattern)
+}
+
+export function workerCandidates(policy, candidates) {
+  const eligible = exactModels(candidates, 'candidates').filter(id => eligibleWorker(policy, id))
+  return { eligible, fallback: eligible.filter(id => policy.fallback?.includes(id)) }
 }
 
 export function projectKey(value) {
@@ -92,6 +116,9 @@ function normalizeProject(entry) {
     if (normKey === 'preset') {
       if (typeof value !== 'string' || !Object.hasOwn(PRESETS, value.trim())) throw new Error('Invalid project preset: ' + value)
       result.preset = value.trim()
+    } else if (workerLimits.includes(normKey)) {
+      if (value === 'inherit') delete result[normKey]
+      else result[normKey] = exactModels(value, normKey, /[|,]/)
     } else if (['prefer', 'tight-quota', 'tightquota', 'avoid'].includes(normKey)) {
       if (typeof value !== 'string' && (!Array.isArray(value) || !value.every(item => typeof item === 'string'))) {
         throw new Error('Invalid project override value for ' + key)
@@ -130,6 +157,9 @@ export function normalizePolicy(input = {}) {
   const normalizedHosts = normalizeHosts(hosts)
   const presetDefaults = PRESETS[preset]
   const overrides = {}
+  for (const key of workerLimits) {
+    if (input?.[key] !== undefined && input[key] !== 'inherit') overrides[key] = exactModels(input[key], key)
+  }
   const projects = input?.projects
   if (isPlainObject(projects) && Object.keys(projects).length) {
     overrides.projects = Object.fromEntries(Object.entries(projects).map(([key, entry]) => [projectKey(key), normalizeProject(entry)]))
@@ -154,7 +184,7 @@ function renderProjectOverridesLines(projects) {
   for (const name of Object.keys(projects).sort()) {
     const entry = projects[name]
     const parts = []
-    for (const key of ['preset', 'prefer', 'tightQuota', 'avoid']) {
+    for (const key of PROJECT_FIELDS) {
       if (!Object.hasOwn(entry, key)) continue
       const value = key === 'preset' ? entry[key] : entry[key].join('|') || 'none'
       parts.push((key === 'tightQuota' ? 'tight-quota' : key) + '=' + value)
@@ -165,7 +195,7 @@ function renderProjectOverridesLines(projects) {
 }
 
 export function renderPolicyMd(policy) {
-  const { preset, hosts, prefer, tightQuota, avoid, scopeGate, effortPolicy, reviewPolicy, projects } = normalizePolicy(policy)
+  const { preset, hosts, allow, fallback, prefer, tightQuota, avoid, scopeGate, effortPolicy, reviewPolicy, projects } = normalizePolicy(policy)
   const presetDefaults = PRESETS[preset]
   const lines = [
     '# Orchestrator Routing Policy',
@@ -177,6 +207,8 @@ export function renderPolicyMd(policy) {
     `- Effort Policy: ${effortPolicy || presetDefaults.effortPolicy}`,
     `- Gate 2 Review: ${reviewPolicy || presetDefaults.reviewPolicy}`,
     `- Hosts: ${hosts.join(', ') || 'none'}`,
+    ...(allow ? ['- Allow: ' + (allow.join(', ') || 'none')] : []),
+    ...(fallback ? ['- Fallback: ' + (fallback.join(', ') || 'none')] : []),
     `- Prefer: ${prefer.join(', ') || 'none'}`,
     `- Tight-Quota: ${tightQuota.join(', ') || 'none'}`,
     `- Avoid: ${avoid.join(', ') || 'none'}`,
@@ -191,13 +223,15 @@ export function renderPolicyMd(policy) {
 
 const projectOverridesHeading = /^\s*##\s+project overrides\s*$/i
 const projectOverrideBullet = /^\s*-\s*(.+):\s+([^:=\s]+\s*=.*)$|^\s*-\s*(.+?):(?![\\/])\s*(.*?)\s*$/
-const policyField = /^(\s*-\s*(Preset|Scope Gate|Effort Policy|Gate 2 Review|Hosts|Prefer|Tight-Quota|Avoid)\s*:\s*)(.*?)(\s*)$/i
+const policyField = /^(\s*-\s*(Preset|Scope Gate|Effort Policy|Gate 2 Review|Hosts|Allow|Fallback|Prefer|Tight-Quota|Avoid)\s*:\s*)(.*?)(\s*)$/i
 const fieldMap = {
   preset: 'preset',
   'scope gate': 'scopeGate',
   'effort policy': 'effortPolicy',
   'gate 2 review': 'reviewPolicy',
   hosts: 'hosts',
+  allow: 'allow',
+  fallback: 'fallback',
   prefer: 'prefer',
   'tight-quota': 'tightQuota',
   avoid: 'avoid',
@@ -216,6 +250,36 @@ export function upgradeLegacyPolicyMd(rawText, preset) {
       ? match[1] + PRESETS[preset][key] + match[4]
       : line
   })
+}
+
+function policyLines(text) {
+  let inProjects = false
+  let inHeader = true
+  let started = false
+  return text.split(/\r?\n/).map(line => {
+    if (/^\s*#{1,6}\s/.test(line)) {
+      inProjects = projectOverridesHeading.test(line)
+      if (started || /^\s*##/.test(line)) inHeader = false
+      started = true
+    }
+    const match = inProjects ? null : line.match(policyField)
+    if (match) started = true
+    const field = match && fieldMap[match[2].toLowerCase()]
+    // Examples in other sections must never authorize a worker replacement.
+    const key = !inHeader && workerLimits.includes(field) ? null : field
+    return { line, inHeader, inProjects, key, value: match?.[3] }
+  })
+}
+
+export function updatePolicyFieldsMd(rawText, policy) {
+  if (!rawText) return renderPolicyMd(policy)
+  const eol = rawText.includes('\r\n') ? '\r\n' : '\n'
+  const fields = renderPolicyMd({ ...policy, projects: undefined }).split('\n').filter(line => policyField.test(line))
+  const lines = policyLines(rawText)
+  const first = lines.findIndex(({ key, inHeader }) => key || !inHeader)
+  const kept = lines.filter(({ key }) => !key).map(({ line }) => line)
+  kept.splice(first < 0 ? kept.length : first, 0, ...fields)
+  return kept.join(eol)
 }
 
 export function updatePolicyProjectOverridesMd(rawText, policy) {
@@ -292,71 +356,74 @@ export function updatePolicyProjectOverridesMd(rawText, policy) {
 
 export function parsePolicyMd(text, { requireHosts = false } = {}) {
   const policy = {}
-  let inProjects = false
-  for (const line of text.split(/\r?\n/)) {
-    if (/^\s*#{1,6}\s/.test(line)) {
-      inProjects = projectOverridesHeading.test(line)
-      continue
-    }
+  for (const { line, inProjects, key, value } of policyLines(text)) {
     if (inProjects) {
       const match = line.match(/^\s*-\s*(.+):\s+([^:=\s]+\s*=.*)$/)
         || line.match(/^\s*-\s*(.+?):(?![\\/])\s*(.*?)\s*$/)
       if (!match) continue
-      const parts = match[2] ? match[2].split(',') : []
-      const fields = parts.map(part => {
+      const name = projectKey(match[1])
+      const entry = Object.create(null)
+      for (const part of match[2] ? match[2].split(',') : []) {
         const trimmed = part.trim()
         const index = trimmed.indexOf('=')
         if (index <= 0) throw new Error('Invalid project override: ' + trimmed)
-        return [trimmed.slice(0, index).trim(), trimmed.slice(index + 1).trim()]
-      })
+        const field = trimmed.slice(0, index).trim().toLowerCase()
+        if (workerLimits.includes(field) && Object.hasOwn(entry, field)) throw new Error('Duplicate ' + field + ' for ' + name)
+        entry[field] = trimmed.slice(index + 1).trim()
+      }
       policy.projects ??= Object.create(null)
-      policy.projects[match[1].trim()] = Object.fromEntries(fields)
+      const previous = policy.projects[name]
+      if (previous && workerLimits.some(field => field in previous || field in entry)) {
+        throw new Error('Duplicate project with worker limits: ' + name)
+      }
+      policy.projects[name] = entry
       continue
     }
-    const match = line.match(policyField)
-    if (!match) continue
-    policy[fieldMap[match[2].toLowerCase()]] = match[3]
+    if (workerLimits.includes(key) && Object.hasOwn(policy, key)) throw new Error('Duplicate policy field: ' + key)
+    if (key) policy[key] = value
   }
   if (requireHosts && !policy.hosts?.split(',').some(host => host.trim())) {
-    throw new Error('Sync requires an explicit Hosts field (use none to pause).')
+    throw new Error('Policy requires an explicit Hosts field (use none to pause).')
   }
   return normalizePolicy(policy)
 }
 
 export function resolvePolicyForProject(policy, projectPath, { caseInsensitive = process.platform === 'win32', mainWorktree, canonicalPath } = {}) {
   const normalized = normalizePolicy(policy)
-  if (!normalized.projects || !projectPath) return normalized
-  const { projects, ...base } = normalized
+  if (!projectPath) return normalized
+  const { projects = {}, ...base } = normalized
   const keys = Object.keys(projects)
   const pathKeys = keys.filter(key => key.includes('/'))
   const baseKeys = keys.filter(key => !key.includes('/'))
-  function matchProject(project) {
+  function matchingEntries(project) {
     const targetPath = projectKey(project)
     const basename = targetPath.split('/').at(-1)
     const allowFold = caseInsensitive || /^[a-z]:\//i.test(targetPath)
     const lookup = (list, value) => list.find(key => key === value)
       ?? (allowFold ? list.find(key => key.toLowerCase() === value.toLowerCase()) : undefined)
     const exact = lookup(pathKeys, targetPath)
-    if (exact !== undefined) return exact
     const canonical = canonicalPath?.(project)
-    const alias = canonical && pathKeys.find(key => canonicalPath(key) === canonical)
-    return alias ?? lookup(baseKeys, basename)
+    const byPath = exact ?? (canonical ? pathKeys.find(key => canonicalPath(key) === canonical) : undefined)
+    const byName = lookup(baseKeys, basename)
       ?? (canonical ? lookup(baseKeys, projectKey(canonical).split('/').at(-1)) : undefined)
+    return [byPath, byName].filter(key => key !== undefined).map(key => projects[key])
   }
   const fallbacks = Array.isArray(mainWorktree) ? mainWorktree : mainWorktree ? [mainWorktree] : []
-  let match = matchProject(projectPath)
-  for (const candidate of fallbacks) {
-    if (match !== undefined) break
-    match = matchProject(candidate)
-  }
-  if (match === undefined) return base
-  const entry = projects[match]
+  const entries = keys.length ? [projectPath, ...fallbacks].flatMap(matchingEntries) : []
+  const [entry = {}] = entries
   if (entry.preset) {
     delete base.scopeGate
     delete base.effortPolicy
     delete base.reviewPolicy
   }
-  return normalizePolicy({ ...base, ...entry })
+  const effective = { ...base, ...entry }
+  // More specific presets must never widen worker limits set by another matching scope.
+  for (const key of workerLimits) {
+    const lists = [base, ...entries].map(scope => scope[key]).filter(Boolean)
+    if (lists.length) effective[key] = lists.reduce((left, right) => left.filter(id => right.includes(id)))
+  }
+  if (effective.fallback) effective.fallback = effective.fallback.filter(id => eligibleWorker(effective, id))
+  return normalizePolicy(effective)
 }
 
 function resolveCanonicalKey(canonicalPath, targetKey, rawKey) {
@@ -393,16 +460,11 @@ export function setProjectOverride(policy, key, patch, { caseInsensitive = proce
   if (!isPlainObject(patch) || Object.keys(patch).length === 0) {
     throw new Error('Project override patch must be a non-empty plain object')
   }
-  const normalizedPatch = normalizeProject(patch)
   const matchedKey = findProjectOverrideKey(normalized.projects, targetKey, key, { caseInsensitive, canonicalPath })
   const entryKey = matchedKey ?? targetKey
-  const nextProjects = {
-    ...normalized.projects,
-    [entryKey]: {
-      ...normalized.projects?.[entryKey],
-      ...normalizedPatch,
-    },
-  }
+  const entry = normalizeProject({ ...normalized.projects?.[entryKey], ...patch })
+  if (!Object.keys(entry).length) return removeProjectOverride(normalized, entryKey, { caseInsensitive, canonicalPath }).policy
+  const nextProjects = { ...normalized.projects, [entryKey]: entry }
   return normalizePolicy({ ...normalized, projects: nextProjects })
 }
 

@@ -1,6 +1,6 @@
 # Optional Worker Briefs
 
-T3 delegates and fresh-context native workers receive only the task text from the parent. Include the context they need to finish and verify the work.
+T3 delegates and fresh-context native workers receive only the task text from the parent. Include relevant user constraints, decisions and references they need to finish and verify the work. Share only material the destination may receive.
 
 ## Implementation or test
 
@@ -70,15 +70,15 @@ gaps, and Verdict: SHIP | FIX-FIRST. For a re-review, include the prior findings
 and applied fixes in a fresh task.
 ```
 
-## Retry context
+## Checkpoint
 
-If re-delegating, include the failure evidence and what has changed.
+For expensive work, a short thread update can also serve as a handoff. Reuse existing evidence and omit irrelevant fields.
 
 ```text
-Attempt: <current attempt> of 3
-Prior run: <model, effort, and reason it failed>
-Evidence: <failing command or observation and relevant output>
-Correction: <new information or changed approach>
+Goal and limits: <outcome, model/effort constraints, spending, data and approval boundaries>
+State: <checkout, original base, owned paths, pre-existing work, partial edits and active tasks>
+Verified: <command/result and artifact location or thread link>
+Open: <prior attempts and blocker, unchecked work, next question and what would change the decision>
 ```
 
 ## Debug

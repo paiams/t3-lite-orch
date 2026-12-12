@@ -37,7 +37,7 @@ The installer uses Node.js 22+. Pick your harnesses, policy preset, and model pr
   The Lead owns the outcome and integration. It can work directly or split work by context, dependencies and the benefits of parallel execution.
 
 - **Automatic model routing across your subscriptions.**<br>
-  The Lead respects your model choices, quota preferences and spending limits. It skips ranking for an explicit or sole eligible model. If a requested model is unavailable, it reports the problem rather than silently switching.
+  Save the models workers may use and the replacements you approve for quota failures separately for each project. The Lead skips ranking for an explicit or sole eligible model. If a requested model is unavailable, it reports the problem and holds the switch.
 
 - **Safer parallel worktrees.**<br>
   Independent implementation tasks run in parallel Git worktrees with non-overlapping file ownership, and deterministic checks (`verify`) catch out-of-scope edits or deleted tests while surfacing diff stats and risk signals before integration.
@@ -87,7 +87,24 @@ The preset controls delegation judgment, reasoning effort, and Gate 2 review tri
 - `balanced` — Focused direct edits on main, delegating when parallelism, context isolation, or cross-model routing helps; risk-based review.
 - `token-saver` — Keeps work on main by default, delegating only when parallelism, worktree isolation, or specialized routing clearly outweighs handoff cost; lean effort.
 
-Use `Prefer`, `Tight-Quota`, and `Avoid` to tune model selection. For project settings, use `config --repo <path-or-name>` (or add an entry such as `- my-repo: preset=quality-first, prefer=codex/*|antigravity/gemini-*` under `## Project Overrides` in `policy.md`). A linked Git worktree inherits the main checkout’s policy unless it has a path or name override of its own.
+### Using multiple subscriptions
+
+[T3 delegation](https://t3.codes/docs/subagents) supports `@model` mentions and isolated worktrees. [Project settings](https://t3.codes/docs/project-settings) can enable or disable providers. To reuse a choice across tasks or distinguish two accounts with the same driver, save exact `providerInstanceId/model` IDs. The examples use fictitious instances `one` and `two`.
+
+```sh
+node bin/cli.mjs config --repo . --allow "one/model,two/model" --prefer "one/*"
+# Only if you approve two/model as a replacement on quota loss or outage
+node bin/cli.mjs config --repo . --fallback "two/model"
+# Simulate one running out of quota by supplying the remaining candidates
+node bin/cli.mjs config --show --repo . --candidates "two/model,other/model"
+```
+
+Only `two/model` appears under both `Within policy` and `Worker replacements`. Before saving `Fallback`, the replacement list is empty. `--candidates` checks supplied IDs against `Hosts: none`, `Allow`, `Avoid` and `Fallback` offline. The Lead checks model pins and free-form rules separately. Use [T3 Usage](https://t3.codes/docs/usage) or confirmed user information for quota. The CLI cannot query balances, enforce billing limits or launch workers.
+
+- `Allow` restricts workers to listed IDs. Omitting it adds no filter. `Fallback` records approved replacements for automatically selected workers interrupted by quota or outage. Omitting it grants no standing permission. Both accept exact IDs only. `none` blocks the corresponding action and `inherit` removes that setting at the current scope.
+- `Prefer` favors a model, `Tight-Quota` conserves it and `Avoid` excludes it from automatic choices. These three accept patterns like `one/*` and `one/model-*`. A named model stays pinned. Host restrictions, unclear data sharing permission or uncertain charges prevent a switch.
+- Omit `--repo` for global settings. Presets and preferences use the Git root path, then its name, falling back to the main checkout for linked worktrees. Each of `Allow` and `Fallback` intersects all matching lists across global, root path, name and worktree scopes. Put model limits that must survive preset changes in `--allow`. Changing presets resets custom `Scope Gate` text.
+- When editing `policy.md`, put global `Allow` and `Fallback` fields once each before the first subsection. Under `## Project Overrides` use one line per project, e.g. `- my-repo: allow=one/model|two/model, fallback=two/model`.
 
 ```sh
 node bin/cli.mjs config
@@ -100,14 +117,15 @@ node bin/cli.mjs config --repo . --preset quality-first --prefer "codex/*"
 node bin/cli.mjs config --repo . --unset
 ```
 
-### Delegation and verification
+### Delegation, interruptions and verification
 
-- Give workers the goal, boundaries and acceptance criteria. Let them choose the method. Fix local failures directly when practical; change approach when blocked and continue independent work. Limit repeated delegation to three attempts per unit.
-- Choose effort per worker, even with one model. A `persistent` lead can use fixed effort for a bounded comparison and reserve Persistent for repeated experiments. Codex full-history forks inherit effort; overrides require a fresh context and explicit effort. T3 Code’s `delegate_task` supports explicit options, cross-provider runs, worktree isolation, background runs, and independent review.
-- Use confirmed limits and user-provided quota information, not guesses. The CLI does not poll accounts or measure remaining quota. Consult [routing evidence](templates/orchestrator-skill/references/routing-guide.md) only when useful; no scheduled benchmark refresh or automatic demotion by failure count.
+- Keep experiments together when each result determines the next step. The Lead can split independent investigations or disjoint edits when the benefit justifies the handoff. Retry only with a reason to expect a different result, up to three delegated attempts per unit.
+- Choose [effort and context per worker](templates/orchestrator-skill/references/routing-guide.md) even with one model. Use fixed effort for bounded checks. Consider `persistent` for a worker running experiments or a Lead integrating them when observations can change decisions. Codex full-history forks inherit effort. Overrides need fresh context and explicit effort. T3 delegates need supported options and the relevant facts in their task.
+- **Worker interrupted.** The Lead checks that the writer stopped and inspects partial changes against the original base and ownership. Preserve verified results and pass the remaining question and evidence to an authorized replacement. If blocked, leave the reason and resumption point.
+- **Lead interrupted.** Only the host or user can resume it. [T3 portable handoffs](https://t3.codes/docs/portable-handoffs) may omit history and exclude attachments. For costly work, leave a short [checkpoint](templates/orchestrator-skill/references/brief-templates.md#checkpoint) in the thread with constraints, the last verified result, artifact locations and the next question. On resumption, reconcile current policy, actual changes and running tasks.
 - `verify` reports evidence, not a review verdict. Review the full candidate: commits since the base, staged and unstaged changes, and relevant untracked files. A mechanical rename may not need review; a one-line change to authorization might. See the [orchestrator skill](templates/orchestrator-skill/SKILL.md).
 
-See the [design decision and evaluation plan (Korean)](docs/decisions/2026-12-12-orchestration.ko.md) for the rationale behind multi-model routing and the evidence needed to keep it.
+Offline checks cannot establish savings in user intervention or cost. Whether the smaller C+ policy and verification setup retains the benefits of the full package remains a [hypothesis to test (Korean)](docs/decisions/2026-12-12-orchestration.ko.md).
 
 ### CLI reference
 
@@ -130,6 +148,9 @@ node bin/cli.mjs uninstall [--force]   # remove host markers & skills (--force r
 | `--json` | Print verification results as JSON |
 | `--preset <name>` | `lead` \| `balanced` \| `token-saver` \| `quality-first` |
 | `--hosts <csv>` | Comma-separated host harnesses (`antigravity,claude,codex`) or `none` |
+| `--allow <csv>` | Exact instance/model IDs for workers, `none` or `inherit` |
+| `--fallback <csv>` | Approved worker replacement IDs for quota or outage, `none` or `inherit` |
+| `--candidates <csv>` | Check supplied IDs or `none` offline with `config --show --repo` only |
 | `--prefer <csv>` | Preferred models/providers (e.g. `codex/*`) |
 | `--tight-quota <csv>` | Conserve for high-risk audits/failover (e.g. `antigravity/claude-*`) |
 | `--avoid <csv>` | Exclude from automatic selection |

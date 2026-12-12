@@ -88,6 +88,71 @@ test('normalizes lists in input order and omits empty and none values', () => {
   assert.deepEqual(normalizeList([' a ', 'b, c', 'a', '(NONE)']), ['a', 'b', 'c'])
 })
 
+test('exact worker limits survive preset changes and only narrow across linked checkouts', () => {
+  const global = {
+    hosts: ['codex'], allow: ['sub-a/model', 'sub-b/model', 'sub-b/vendor/other'],
+    fallback: ['sub-b/model', 'sub-b/vendor/other'], effortPolicy: 'Custom effort.',
+  }
+  const main = setProjectOverride(global, '/work/app', {
+    preset: 'balanced', allow: 'sub-a/model,sub-b/model,other/new', fallback: 'sub-b/model|other/new',
+  })
+  const linked = setProjectOverride(main, 'worker', { preset: 'token-saver', allow: 'sub-b/vendor/other|sub-b/model' })
+  const saved = renderPolicyMd(linked)
+  assert.match(saved, /- Allow: sub-a\/model, sub-b\/model, sub-b\/vendor\/other/)
+  assert.match(saved, /allow=sub-a\/model\|sub-b\/model\|other\/new, fallback=sub-b\/model\|other\/new/)
+  assert.deepEqual(parsePolicyMd(saved.replaceAll('\n', '\r\n')), linked)
+  const project = resolvePolicyForProject(linked, '/work/app')
+  assert.deepEqual(project.allow, ['sub-a/model', 'sub-b/model'])
+  assert.deepEqual(project.fallback, ['sub-b/model'])
+  const effective = resolvePolicyForProject(linked, '/tmp/worker', { mainWorktree: '/work/app' })
+  assert.equal(effective.preset, 'token-saver')
+  assert.deepEqual(effective.allow, ['sub-b/model'])
+  assert.deepEqual(effective.fallback, ['sub-b/model'])
+  assert.deepEqual(resolvePolicyForProject(linked, '/other'), normalizePolicy(global))
+  assert.equal(renderPolicyMd(linked), saved)
+})
+
+test('empty intersections deny delegation and invalid approval lists never turn into permission', () => {
+  for (const key of ['allow', 'fallback']) {
+    const policy = setProjectOverride({ [key]: 'one/model' }, 'app', { [key]: 'two/model' })
+    const effective = resolvePolicyForProject(policy, 'app')
+    assert.deepEqual(effective[key], [])
+    assert.deepEqual(parsePolicyMd(renderPolicyMd(effective))[key], [])
+    assert.deepEqual(parsePolicyMd('- ' + key + ': none')[key], [])
+    for (const invalid of ['', ' ', 'model', 'one/', 'one/*', 'one/m-*', 'none,one/m', 'one/m,', 'one/m\n- Hosts: none', null, [1]]) {
+      assert.throws(() => normalizePolicy({ [key]: invalid }), /model/i)
+      assert.throws(() => setProjectOverride({}, 'app', { [key]: invalid }), /model/i)
+    }
+  }
+})
+
+test('a path preset cannot drop name-based worker limits or grant fallback from a note', () => {
+  const raw = '- Hosts: codex\n\n## Project Overrides\n- app: allow=one/m, fallback=none\n\n' +
+    '### Notes\n- Fallback: two/m\n- Allow: example/*\n'
+  const policy = parsePolicyMd(raw)
+  assert.equal(policy.fallback, undefined)
+  assert.equal(policy.allow, undefined)
+  const withPath = setProjectOverride(policy, '/work/app', { preset: 'balanced', fallback: 'two/m' })
+  const active = resolvePolicyForProject(withPath, '/work/app')
+  assert.equal(active.preset, 'balanced')
+  assert.deepEqual(active.allow, ['one/m'])
+  assert.deepEqual(active.fallback, [])
+  assert.deepEqual(setProjectOverride(policy, 'app', { allow: 'inherit', fallback: 'inherit' }),
+    normalizePolicy({ hosts: ['codex'] }))
+})
+
+test('ambiguous copies of worker limits cannot supersede a denial', () => {
+  const header = '# Routing\n- Hosts: codex\n'
+  const projects = header + '## Project Overrides\n'
+  assert.equal(parsePolicyMd(header + '# Notes\n- Fallback: other/model').fallback, undefined)
+  for (const text of [
+    header + '- Fallback: none\n- fallback: two/m',
+    projects + '- app: allow=one/m, Allow=two/m',
+    projects + '- app: allow=none\n- app: prefer=two/*',
+    projects + '- /work/app/: preset=balanced\n- /work/app: fallback=two/m',
+  ]) assert.throws(() => parsePolicyMd(text), /duplicate/i)
+})
+
 test('validates presets and host IDs and deduplicates the Gemini alias', () => {
   assert.deepEqual(VALID_HOSTS, SUPPORTED_HOSTS.map(host => host.id))
   assert.deepEqual(normalizeHosts('gemini, codex, antigravity'), ['antigravity', 'codex'])
