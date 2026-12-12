@@ -2,7 +2,7 @@
 
 # t3-lite-orch
 
-**T3 Code를 위한 가벼운 멀티에이전트 오케스트레이터.**
+**T3 Code에서 여러 AI 구독을 쓰고, 중단된 작업을 이어 가세요.**
 
 ![Node 22+](https://img.shields.io/badge/node-22%2B-3fb950?labelColor=black&style=flat-square)
 ![Zero Dependencies](https://img.shields.io/badge/deps-zero-58a6ff?labelColor=black&style=flat-square)
@@ -12,8 +12,8 @@
 
 [English](README.md) | [한국어](README.ko.md)
 
-[T3 Code](https://github.com/pingdotgg/t3code)에서 그대로 작업하세요. **t3-lite-orch**는 T3 Code의 작업 위임 기능을 써서 설정해 둔 모델에 일을 나누고, 독립된 작업을 병렬로 실행한 뒤 결과를 검증합니다.<br>
-Antigravity(Gemini), Claude Code, Codex가 같은 정책과 실행 기록을 공유합니다.
+[T3 Code](https://github.com/pingdotgg/t3code)에서 프로젝트마다 허용할 모델과 한도 소진 시 대체할 대상을 한 번 정해 두세요.<br>
+**t3-lite-orch**는 리드가 워커별 추론 강도를 고르고, 작업을 재개할 때 마지막 검증 뒤 무엇이 바뀌었는지 확인하도록 돕습니다.
 
 </div>
 
@@ -37,7 +37,7 @@ npx t3-lite-orch install
   리드는 최종 결과와 통합을 책임집니다. 직접 처리하거나, 각 작업에 필요한 맥락과 의존 관계를 보고 병렬로 진행할 일을 나눕니다.
 
 - **연결된 구독 안에서 자동으로 모델 배분.**<br>
-  프로젝트별로 워커에 허용할 모델과 한도 소진 시 재배정을 허용할 모델을 따로 저장합니다. 사용자가 모델을 지정했거나 후보가 하나면 성능 비교를 건너뜁니다. 지정한 모델을 쓸 수 없으면 전환을 보류하고 이유를 알립니다.
+  워커에게 허용한 모델과 한도 소진 시 대체할 수 있는 모델을 프로젝트별로 저장합니다. 리드는 T3가 기록한 사용량과 지원하는 추론 강도를 확인합니다. 지정한 모델을 쓸 수 없으면 전환을 보류하고 이유를 알립니다.
 
 - **충돌과 이탈을 막는 안전한 병렬 작업.**<br>
   독립된 구현 작업은 담당 파일이 겹치지 않게 나눠 Git worktree로 병렬 실행합니다. 통합 전에 `verify`로 담당 범위 밖 수정이나 테스트 삭제 여부를 자동으로 걸러내고 변경 규모와 위험 신호를 함께 집계합니다.
@@ -99,7 +99,7 @@ node bin/cli.mjs config --repo . --fallback "two/model"
 node bin/cli.mjs config --show --repo . --candidates "two/model,other/model"
 ```
 
-이 예시에서는 `Within policy`와 `Worker replacements`에 모두 `two/model`만 남습니다. `Fallback`을 저장하기 전에는 대체 후보가 없습니다. `--candidates`는 입력한 ID에 `Hosts: none`, `Allow`, `Avoid`, `Fallback`을 적용합니다. 대화에서 지목한 모델이나 정책에 문장으로 적은 제약은 리드가 따로 확인합니다. 잔여량은 [T3 한도 화면](https://t3.codes/docs/usage)이나 사용자가 알려 준 정보를 참고하세요. CLI는 계정을 조회하거나 과금을 통제하거나 워커를 실행하지 않습니다.
+이 예시에서는 `Within policy`와 `Worker replacements`에 모두 `two/model`만 남습니다. `Fallback`을 저장하기 전에는 대체 후보가 없습니다. `config --show --candidates`는 입력한 ID에 저장된 필터만 적용합니다.
 
 - `Allow`는 워커를 지정한 ID로 한정합니다. 생략하면 기존 정책을 따릅니다. `Fallback`은 자동 선택한 워커가 한도나 장애로 멈췄을 때 쓸 수 있는 대체 대상입니다. 생략하면 사전 승인이 없습니다. 두 항목 모두 정확한 ID만 받습니다. `none`은 해당 동작을 막고 `inherit`는 현재 범위의 설정만 지웁니다.
 - `Prefer`는 선호도, `Tight-Quota`는 아껴 쓸 대상, `Avoid`는 자동 선택에서 제외할 대상입니다. 이 세 항목에는 `one/*`, `one/model-*` 같은 패턴도 쓸 수 있습니다. 사용자가 지목한 모델은 고정됩니다. 호스트가 전환을 금지하거나 자료 전달 권한이나 추가 비용이 불분명하면 대체하지 않습니다.
@@ -117,6 +117,19 @@ node bin/cli.mjs config --repo . --preset quality-first --prefer "codex/*"
 node bin/cli.mjs config --repo . --unset
 ```
 
+### 워커 선택과 한도 확인
+
+이후에는 리드가 작업에 맞는 후보와 추론 강도를 고릅니다. 아래는 리드가 선택 근거를 확인하는 예시입니다. `one`과 `two`를 실제 T3 인스턴스와 모델 ID로 바꿔야 추천을 받을 수 있습니다.
+
+```sh
+node bin/cli.mjs route --repo . --host codex --candidates "one/model,two/model" --effort medium
+node bin/cli.mjs route --repo . --host codex --failed "one/model"
+```
+
+`route`는 준비된 로컬 T3 모델과 [사용량 기록](https://t3.codes/docs/usage)을 읽습니다. 현재 호스트, 허용·제외 목록, 지원 옵션, 한도 소진 여부를 검사하고 `target`과 제외 이유를 JSON으로 반환합니다. 후보가 없으면 `target`은 `null`이고 종료 코드는 1입니다. 실제 한도 오류나 장애가 발생하면 `--failed`로 이번 작업에서 실패한 ID를 모두 넘깁니다. 이때는 `Fallback`에 남은 후보만 검토합니다. 지목한 모델에는 `--pin`을 사용하며 임의로 교체하지 않습니다.
+
+일반 작업에서는 `Tight-Quota`를 아껴 둡니다. 대체 시에도 일반 후보를 먼저 보고, 같은 조건에서는 잔여량이 확인된 후보, `Prefer`에 해당하는 후보, 잔여 비율이 큰 후보 순으로 봅니다. 여러 한도가 적용되면 가장 적게 남은 비율을 씁니다. 수치가 없거나 10분이 지났거나 갱신 시각이 지난 기록은 `unknown`입니다. 연결 방식에 따라 T3가 수치를 제공하지 않을 수 있습니다. 리드는 실제 위임 전에 호스트의 현재 기능, 대화와 사용자 규칙, 자료 전달 권한과 비용을 확인합니다. CLI는 계정 조회, 워커 실행, 과금 통제를 하지 않습니다.
+
 ### 위임, 중단과 검증
 
 - 실험 결과에 따라 다음 판단이 달라지면 같은 맥락에서 이어 갑니다. 독립된 조사나 겹치지 않는 구현은 인계 비용을 감안해 리드가 자율적으로 나눕니다. 새 근거가 있어야 재시도하며 같은 작업의 위임은 최대 세 번입니다.
@@ -125,7 +138,21 @@ node bin/cli.mjs config --repo . --unset
 - **리드가 멈추면** 호스트나 사용자가 재개해야 합니다. [T3의 대화 인계](https://t3.codes/docs/portable-handoffs)에는 긴 기록의 일부나 첨부 파일이 빠질 수 있습니다. 반복 비용이 큰 작업은 도중에 제약, 마지막 검증 결과, 산출물 위치, 남은 질문을 [짧은 진행 기록](templates/orchestrator-skill/references/brief-templates.md#checkpoint)으로 대화에 남깁니다. 재개하면 현재 정책과 실제 변경, 실행 중인 작업을 먼저 대조합니다.
 - `verify`는 리뷰 판단에 쓸 근거를 제공합니다. 리뷰 범위에는 기준 커밋 이후의 변경, 스테이징 여부와 관계없이 아직 커밋하지 않은 변경, 관련 미추적 파일이 모두 포함됩니다. 이름만 바꾼 작업은 리뷰가 불필요할 수 있지만, 권한 판정 한 줄을 바꾼 작업은 리뷰가 필요할 수 있습니다. 자세한 기준은 [오케스트레이터 스킬](templates/orchestrator-skill/SKILL.md)을 참고하세요.
 
-모의 후보 점검으로는 실제 재지시 횟수나 비용 절감 효과를 알 수 없습니다. 핵심 정책과 검증만 남긴 C+가 전체 구성의 효과를 유지하는지는 [비교 실험에서 검증할 가설](docs/decisions/2026-12-12-orchestration.ko.md)입니다.
+### 중단된 작업 이어가기
+
+비용이 큰 Git 작업에서는 리드가 검증한 시점에 짧은 인계문을 저장합니다. 같은 T3 스레드와 체크아웃에서 “중단됐던 작업을 이어서 마무리해 줘”라고 요청하면 리드가 기록과 현재 상태를 대조합니다. 다음 명령은 설치한 CLI로 직접 확인할 때 쓸 수 있습니다.
+
+```sh
+echo "Keep existing edits. Parser checks passed. Next check empty input." | node "$HOME/.t3-lite-orch/cli/bin/cli.mjs" checkpoint --repo . --base HEAD --owned src,tests
+node "$HOME/.t3-lite-orch/cli/bin/cli.mjs" resume --repo .
+node "$HOME/.t3-lite-orch/cli/bin/cli.mjs" checkpoint --repo . --clear
+```
+
+- 첫 기록에는 작업 시작 커밋을 지정하세요. 위 예시는 `HEAD`가 아직 시작 커밋을 가리키는 경우입니다. 이후 저장할 때는 기준과 담당 경로를 그대로 사용합니다. `--ignore`에는 처음부터 있던 무관한 미추적 파일의 정확한 상대 경로만 지정합니다. 이 파일도 덮어쓰기나 삭제 여부를 확인하기 위해 해시 비교에 포함합니다.
+- `resume`은 엄격한 범위 검사를 다시 실행합니다. `unchanged`는 비교한 Git 상태와 정책이 일치한다는 뜻입니다. `review`는 브랜치, 커밋, 인덱스, 파일 내용 또는 정책이 달라졌거나 비교가 불완전하다는 뜻입니다. `blocked`는 범위 위반, 테스트 경고, 검증 불가 등을 알립니다. 뒤의 두 상태는 종료 코드 1입니다. 인계문은 과거 기록이며 새 권한을 부여하지 않습니다.
+- `~/.t3-lite-orch/handoffs/`에 짧은 일반 텍스트 인계문과 기준·범위·해시를 로컬로 저장합니다. 파일 본문이나 대화 전체를 복사하지 않습니다. 인계문은 UTF-8 기준 8,192바이트 이내로 작성하고 비밀 정보는 넣지 마세요. 일반 제거 후에도 남으므로 작업이 끝나면 `checkpoint --clear`로 해당 기록만 지웁니다.
+
+실제 비용과 재지시 감소 효과, 핵심 정책과 검증만 남긴 C+의 효과는 [비교 실험에서 검증할 가설](docs/decisions/2026-12-12-orchestration.ko.md)입니다.
 
 ### CLI 레퍼런스
 
@@ -135,12 +162,12 @@ node bin/cli.mjs config [options]      # 화살표 UI 또는 플래그로 정책
 node bin/cli.mjs doctor                # 공용 저장소·정책·드리프트·하네스 마커·스킬·T3 감지 상태 진단
 node "$HOME/.t3-lite-orch/cli/bin/cli.mjs" sync  # policy.md의 Hosts 적용 (POSIX·PowerShell 공용)
 node "$HOME/.t3-lite-orch/cli/bin/cli.mjs" verify --repo <root> --base <base> [--owned <csv>] [--ignore <csv>] [--strict] [--json]
-node bin/cli.mjs uninstall [--force]   # 하네스 마커·스킬 제거 (--force 시 ~/.t3-lite-orch 캐시까지 삭제)
+node bin/cli.mjs uninstall [--force]   # 하네스 마커·스킬 제거 (--force 시 캐시와 인계 기록까지 삭제)
 ```
 
 | 옵션 | 동작 |
 |---|---|
-| `--repo <root>` | Git 저장소 경로(`verify`·`config`) 또는 프로젝트 이름(`config`) |
+| `--repo <root>` | Git 체크아웃 경로 또는 프로젝트 이름(`config` 전용) |
 | `--base <ref>` | 비교 기준 Git 리비전 |
 | `--owned <csv>` | 쉼표로 구분한 담당 파일 경로 (생략 시 전체 통합 diff 검사) |
 | `--ignore <csv>` | 검증에서 제외할 기존 미추적 파일 경로 |
@@ -150,7 +177,12 @@ node bin/cli.mjs uninstall [--force]   # 하네스 마커·스킬 제거 (--forc
 | `--hosts <csv>` | 연결할 하네스 목록 (`antigravity,claude,codex`) 또는 `none` |
 | `--allow <csv>` | 워커에 허용할 정확한 인스턴스/모델 ID, `none` 또는 `inherit` |
 | `--fallback <csv>` | 한도·장애 시 워커 대체를 사전 승인한 ID, `none` 또는 `inherit` |
-| `--candidates <csv>` | 제공한 후보 ID 또는 `none`을 읽기 전용으로 점검 (`config --show --repo` 전용) |
+| `--candidates <csv>` | `route`의 후보 범위를 제한하거나 `config --show --repo`에서 정책만 점검 |
+| `--host <id>` | `route`에 필요한 현재 하네스 ID |
+| `--pin <id>` / `--failed <csv>` | 고정한 모델 또는 한도·장애로 중단한 자동 선택 워커들 |
+| `--effort <value>` | 모델의 캐시에 명시된 추론 옵션 값 요구 |
+| `--thread <id>` | `checkpoint`와 `resume`의 스레드 키. 기본값은 `T3CODE_THREAD_ID` |
+| `--clear` | 현재 체크아웃과 스레드의 인계 기록만 삭제 |
 | `--prefer <csv>` | 우선 사용할 모델/프로바이더 (예: `codex/*`) |
 | `--tight-quota <csv>` | 아껴 쓸 모델/프로바이더 (예: `antigravity/claude-*`) |
 | `--avoid <csv>` | 자동 선택에서 제외할 모델/프로바이더 |
@@ -160,13 +192,13 @@ node bin/cli.mjs uninstall [--force]   # 하네스 마커·스킬 제거 (--forc
 | `--unset` | 일치하는 프로젝트 오버라이드 제거 (`config --repo`와 함께 사용) |
 | `--target-home <path>` | 기본 홈 대신 지정 경로 사용 (격리 테스트용) |
 | `--dry-run` | 실제 파일 쓰기/삭제 없이 예정 내역만 출력 |
-| `--force` | 설치 시 기존 캐시 덮어쓰기 / 제거 시 캐시까지 삭제 |
+| `--force` | 설치 시 기존 캐시 덮어쓰기 / 제거 시 캐시와 인계 기록까지 삭제 |
 | `--skip-t3-sync` | `~/.t3/userdata/providers/antigravity/*/config/skills` 동기화 생략 |
 | `--help`, `-h` | 도움말 출력 |
 
 ### 설치되는 경로
 
-- `~/.t3-lite-orch/cli/` — 에이전트용 CLI(`sync`, `config`, `verify`, `doctor`). Gate 1 `verify`는 담당 범위 밖의 변경이나 테스트 파일 삭제가 있으면 실패합니다. 직접 검토할 테스트 파일을 나열하고 새 skip/focus 마커를 경고합니다(`--strict`에서는 실패). `diffStats`와 `riskSignals`는 `ok`나 종료 코드를 바꾸지 않습니다. 통계 집계가 실패하면 JSON에 `diffStats: null`, `diffStatsError`와 확인된 신호만 표시합니다. `doctor`는 설치된 CLI와 공용 스킬, 하네스 마커와 복사본, 깨진 심볼릭 링크, 비활성 호스트에 남은 항목을 점검합니다.
+- `~/.t3-lite-orch/cli/` — 에이전트용 CLI. Gate 1 `verify`는 담당 범위 밖의 변경이나 테스트 파일 삭제가 있으면 실패합니다. 직접 검토할 테스트 파일을 나열하고 새 skip/focus 마커를 경고합니다(`--strict`에서는 실패). `diffStats`와 `riskSignals`는 `ok`나 종료 코드를 바꾸지 않습니다. 통계 집계가 실패하면 JSON에 `diffStats: null`, `diffStatsError`와 확인된 신호만 표시합니다. `doctor`는 설치된 CLI와 공용 스킬, 하네스 마커와 복사본, 깨진 심볼릭 링크, 비활성 호스트에 남은 항목을 점검합니다.
 - `~/.t3-lite-orch/skills/t3-autonomous-orchestrator/` — 단일 원본 (`SKILL.md`, `references/routing-guide.md`, `references/brief-templates.md`)
 - `~/.t3-lite-orch/cache/` — `policy.md`, `models.md` (선택적 모델 메모), `outcomes.md` (최대 40행)
 - 선택한 하네스 진입점 (비파괴 마커 블록 + 스킬 단위 링크/복사, 다른 로컬 스킬 무접촉):

@@ -20,7 +20,71 @@ function isActive(provider) {
   return provider.enabled === true && provider.status === 'ready'
 }
 
-export function discoverT3Providers(home, { includeInactive = false } = {}) {
+function appliesToModel(window, driver, slug, windows) {
+  if (window.modelIds && !window.modelIds.includes(slug)) return false
+  if (window.providerIds && !window.providerIds.includes(slug.split('/')[0])) return false
+  const id = window.id
+  // Paid overage and separate model pools must not be counted as subscription headroom.
+  if (driver === 'codex' && id === 'individual') return !windows.some(w => w?.id === 'primary' || w?.id === 'secondary')
+  if ((driver === 'claudeAgent' || driver === 'claude') && id === 'monthly_spend') return false
+  if (window.modelIds || window.providerIds) return true
+  if (driver === 'claudeAgent' || driver === 'claude') {
+    if (id.startsWith('seven_day_')) return slug.toLowerCase().replace(/[^a-z0-9]+/g, '_').includes(id.slice(10))
+  }
+  if (driver === 'antigravity' && /^(gemini|3p)-/.test(id) && /^(gemini|gpt|claude)-/.test(slug)) {
+    return id.startsWith('gemini-') === slug.startsWith('gemini-')
+  }
+  if (driver === 'opencode' && id.startsWith('go_')) return slug.startsWith('opencode-go/')
+  return true
+}
+
+export function modelQuota(limits, driver, slug, now = Date.now()) {
+  const unknown = reason => ({ state: 'unknown', reason })
+  if (!limits || limits.needsUsageAccess || limits.unavailable) return unknown('unavailable')
+  const date = value => typeof value === 'string' && /^\d{4}-\d\d-\d\dT/.test(value) ? Date.parse(value) : NaN
+  const checked = date(limits.checkedAt)
+  // Allow two normal T3 refresh intervals. A timestamp alone never confirms a reset.
+  if (!Number.isFinite(checked) || checked > now || now - checked > 10 * 60_000) return unknown('stale')
+  if (!Array.isArray(limits.windows)) return unknown('missing')
+  const active = []
+  let incomplete = false
+  for (const w of limits.windows) {
+    if (!w || typeof w.id !== 'string' || !w.id ||
+        [w.modelIds, w.providerIds].some(ids => ids !== undefined &&
+          (!Array.isArray(ids) || ids.some(id => typeof id !== 'string' || !id.trim())))) {
+      incomplete = true
+      continue
+    }
+    if (!appliesToModel(w, driver, slug, limits.windows)) continue
+    let reset = w.resetsAt === undefined ? null : date(w.resetsAt)
+    if (w.usedPercent === 100 && Number.isNaN(reset)) reset = null
+    if (!Number.isFinite(w.usedPercent) || w.usedPercent < 0 || w.usedPercent > 100 ||
+        (reset !== null && !(reset > now))) {
+      incomplete = true
+      continue
+    }
+    active.push({ used: w.usedPercent, reset })
+  }
+  const checkedAt = new Date(checked).toISOString()
+  const spent = active.filter(w => w.used === 100)
+  if (spent.length) {
+    const last = spent.every(w => w.reset !== null) && Math.max(...spent.map(w => w.reset))
+    return { state: 'exhausted', checkedAt, ...(last ? { resetsAt: new Date(last).toISOString() } : {}) }
+  }
+  if (incomplete || !active.length) return unknown(incomplete ? 'incomplete' : 'missing')
+  return { state: 'available', checkedAt, remainingPercent: 100 - Math.max(...active.map(w => w.used)) }
+}
+
+function modelEffort(model) {
+  const descriptors = model.capabilities?.optionDescriptors
+  if (!Array.isArray(descriptors)) return
+  const option = descriptors.find(d => ['reasoningEffort', 'effort', 'thinkingLevel'].includes(d?.id))
+  if (!Array.isArray(option?.options)) return
+  const values = option.options.map(item => item?.id).filter(id => typeof id === 'string' && /^[\w-]+$/.test(id))
+  if (values.length) return { id: option.id, values }
+}
+
+export function discoverT3Providers(home, { includeInactive = false, routing = false } = {}) {
   const t3 = join(home, '.t3')
   const cache = join(t3, 'caches')
   let files
@@ -47,12 +111,14 @@ export function discoverT3Providers(home, { includeInactive = false } = {}) {
     if (!includeInactive && !isActive(entry)) continue
 
     const id = typeof instanceId === 'string' && instanceId ? instanceId : basename(file, '.json')
+    if (routing && id !== instanceId) continue
     const models = new Map()
     for (const model of Array.isArray(cacheModels) ? cacheModels : []) {
       const slug = model?.slug
       if (typeof slug !== 'string' || !slug || models.has(slug)) continue
       const name = typeof model.name === 'string' && model.name ? model.name : slug
-      models.set(slug, { slug, name })
+      const details = routing ? { quota: modelQuota(usageLimits, driver, slug), effort: modelEffort(model) } : {}
+      models.set(slug, { slug, name, ...details })
     }
     providers.push({
       instanceId: id,

@@ -78,25 +78,86 @@ function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && [Object.prototype, null].includes(Object.getPrototypeOf(value))
 }
 
+const exactId = /^[^/*\s,;|=]+(?:\/[^/*\s,;|=]+)+$/
+
 function exactModels(input, field, separator = ',') {
   const values = Array.isArray(input) ? input : [input]
   if (values.some(value => typeof value !== 'string')) throw new Error('Invalid model list for ' + field)
   const ids = values.flatMap(value => value.split(separator)).map(id => id.trim())
   if (ids.length === 1 && /^none$/i.test(ids[0])) return []
-  if (ids.some(id => !/^[^/*\s,;|=]+(?:\/[^/*\s,;|=]+)+$/.test(id))) {
+  if (ids.some(id => !exactId.test(id))) {
     throw new Error('Expected exact provider/model IDs or none for ' + field)
   }
   return [...new Set(ids)]
 }
 
+function matches(patterns, id) {
+  return patterns.some(pattern => pattern.endsWith('*') ? id.startsWith(pattern.slice(0, -1)) : id === pattern)
+}
+
 function eligibleWorker(policy, id) {
   if (!policy.hosts.length || (policy.allow && !policy.allow.includes(id))) return false
-  return !policy.avoid.some(pattern => pattern.endsWith('*') ? id.startsWith(pattern.slice(0, -1)) : id === pattern)
+  return !matches(policy.avoid, id)
 }
 
 export function workerCandidates(policy, candidates) {
   const eligible = exactModels(candidates, 'candidates').filter(id => eligibleWorker(policy, id))
   return { eligible, fallback: eligible.filter(id => policy.fallback?.includes(id)) }
+}
+
+export function routeWorker(policy, providers, { host, candidates, pin, failed, effort } = {}) {
+  if (!VALID_HOSTS.includes(host)) throw new Error('Specify the current --host: ' + VALID_HOSTS.join(', '))
+  if (pin !== undefined && (typeof pin !== 'string' || !exactId.test(pin))) {
+    throw new Error('Expected a single exact --pin provider/model')
+  }
+  const previous = failed === undefined ? [] : exactModels(failed, 'failed')
+  if (failed !== undefined && !previous.length) throw new Error('Expected failed worker IDs')
+  if (effort !== undefined && !/^[\w-]+$/.test(effort)) throw new Error('Expected an effort value')
+  const blocked = reason => ({ target: null, reason })
+  if (!policy.hosts.includes(host)) return blocked('host-disabled')
+  if (pin && previous.length) return blocked('pinned-worker')
+  if (previous.length && !policy.fallback?.length) return blocked('no-approved-replacement')
+
+  const catalog = new Map()
+  for (const provider of providers) {
+    if (provider.instanceId.includes('/')) continue
+    for (const model of provider.models) {
+      const id = provider.instanceId + '/' + model.slug
+      if (!exactId.test(id)) continue
+      if (catalog.has(id)) catalog.set(id, null)
+      else catalog.set(id, model)
+    }
+  }
+  const ids = candidates === undefined ? [...catalog.keys()] : exactModels(candidates, 'candidates')
+  if (pin && !ids.includes(pin)) return blocked('pin-unavailable')
+  const choices = []
+  const excluded = []
+  for (const id of pin ? [pin] : ids) {
+    const model = catalog.get(id)
+    const reserve = matches(policy.tightQuota, id)
+    let reason
+    if (!eligibleWorker(policy, id)) reason = 'policy'
+    else if (previous.includes(id)) reason = 'already-failed'
+    else if (previous.length && !policy.fallback.includes(id)) reason = 'not-approved'
+    else if (!model) reason = 'unconfirmed-model'
+    else if (model.quota.state === 'exhausted') reason = 'exhausted'
+    else if (effort && !model.effort?.values.includes(effort)) reason = 'unsupported-effort'
+    else if (reserve && !previous.length && !pin) reason = 'reserved'
+    if (reason) {
+      excluded.push({ id, reason, ...(reason === 'exhausted' ? { quota: model.quota } : {}) })
+    } else {
+      choices.push({ id, reserve, preferred: matches(policy.prefer, id), quota: model.quota, effort: model.effort })
+    }
+  }
+  choices.sort((a, b) => a.reserve - b.reserve ||
+    (a.quota.state === 'unknown') - (b.quota.state === 'unknown') || b.preferred - a.preferred ||
+    (b.quota.remainingPercent ?? -1) - (a.quota.remainingPercent ?? -1))
+  if (!choices.length) return { ...blocked('no-eligible-worker'), excluded }
+  const first = choices[0]
+  const slash = first.id.indexOf('/')
+  const target = { providerInstanceId: first.id.slice(0, slash), model: first.id.slice(slash + 1) }
+  if (effort) target.options = { [first.effort.id]: effort }
+  return { target, choices, excluded }
 }
 
 export function projectKey(value) {

@@ -2,7 +2,7 @@
 
 # t3-lite-orch
 
-**Lightweight multi-agent orchestration for T3 Code.**
+**Use multiple AI subscriptions and pick up interrupted work in T3 Code.**
 
 ![Node 22+](https://img.shields.io/badge/node-22%2B-3fb950?labelColor=black&style=flat-square)
 ![Zero Dependencies](https://img.shields.io/badge/deps-zero-58a6ff?labelColor=black&style=flat-square)
@@ -12,8 +12,8 @@
 
 [English](README.md) | [한국어](README.ko.md)
 
-Keep working in [T3 Code](https://github.com/pingdotgg/t3code). **t3-lite-orch** uses T3 Code’s built-in delegation to route work to your configured models, run independent tasks in parallel, and verify the results.<br>
-Antigravity (Gemini), Claude Code, and Codex share the same policy and run history.
+Set the models and quota replacements you approve once per project in [T3 Code](https://github.com/pingdotgg/t3code).<br>
+**t3-lite-orch** helps the Lead choose effort for each worker and check what changed since the last verified milestone when work resumes.
 
 </div>
 
@@ -37,7 +37,7 @@ The installer uses Node.js 22+. Pick your harnesses, policy preset, and model pr
   The Lead owns the outcome and integration. It can work directly or split work by context, dependencies and the benefits of parallel execution.
 
 - **Automatic model routing across your subscriptions.**<br>
-  Save the models workers may use and the replacements you approve for quota failures separately for each project. The Lead skips ranking for an explicit or sole eligible model. If a requested model is unavailable, it reports the problem and holds the switch.
+  Save the models workers may use and the replacements you approve for quota failures separately for each project. The Lead checks T3 usage snapshots and supported effort options. If a requested model is unavailable, it reports the problem and holds the switch.
 
 - **Safer parallel worktrees.**<br>
   Independent implementation tasks run in parallel Git worktrees with non-overlapping file ownership, and deterministic checks (`verify`) catch out-of-scope edits or deleted tests while surfacing diff stats and risk signals before integration.
@@ -99,7 +99,7 @@ node bin/cli.mjs config --repo . --fallback "two/model"
 node bin/cli.mjs config --show --repo . --candidates "two/model,other/model"
 ```
 
-Only `two/model` appears under both `Within policy` and `Worker replacements`. Before saving `Fallback`, the replacement list is empty. `--candidates` checks supplied IDs against `Hosts: none`, `Allow`, `Avoid` and `Fallback` offline. The Lead checks model pins and free-form rules separately. Use [T3 Usage](https://t3.codes/docs/usage) or confirmed user information for quota. The CLI cannot query balances, enforce billing limits or launch workers.
+Only `two/model` appears under both `Within policy` and `Worker replacements`. Before saving `Fallback`, the replacement list is empty. `config --show --candidates` checks the supplied IDs against saved filters only.
 
 - `Allow` restricts workers to listed IDs. Omitting it adds no filter. `Fallback` records approved replacements for automatically selected workers interrupted by quota or outage. Omitting it grants no standing permission. Both accept exact IDs only. `none` blocks the corresponding action and `inherit` removes that setting at the current scope.
 - `Prefer` favors a model, `Tight-Quota` conserves it and `Avoid` excludes it from automatic choices. These three accept patterns like `one/*` and `one/model-*`. A named model stays pinned. Host restrictions, unclear data sharing permission or uncertain charges prevent a switch.
@@ -117,6 +117,19 @@ node bin/cli.mjs config --repo . --preset quality-first --prefer "codex/*"
 node bin/cli.mjs config --repo . --unset
 ```
 
+### Choosing a worker with quota information
+
+The Lead can now pick candidates and effort for each task. These examples show the checks it can run. Replace the sample IDs with models from your T3 instances for a recommendation.
+
+```sh
+node bin/cli.mjs route --repo . --host codex --candidates "one/model,two/model" --effort medium
+node bin/cli.mjs route --repo . --host codex --failed "one/model"
+```
+
+`route` reads ready models and [usage snapshots](https://t3.codes/docs/usage) from the local T3 cache. It checks the current host, model filters, supported options and exhausted windows. JSON output includes a proposed `target` and reasons for exclusions. If no candidate qualifies, `target` is `null` and the command exits 1. After a confirmed quota failure or outage, pass all failed IDs for that unit with `--failed` to consider only approved replacements. Keep a named model fixed with `--pin`.
+
+Routine choices conserve `Tight-Quota` models. Replacements also favor regular candidates. Within a group, prefer confirmed headroom, then `Prefer` matches, then the largest remaining percentage. The tightest applicable window limits each candidate. Missing observations, snapshots older than ten minutes and elapsed reset times yield `unknown`. Some T3 connections expose no quota data. The Lead checks live capabilities, free-form constraints, sharing permission and cost before dispatch. The CLI cannot query accounts, enforce billing limits or launch workers.
+
 ### Delegation, interruptions and verification
 
 - Keep experiments together when each result determines the next step. The Lead can split independent investigations or disjoint edits when the benefit justifies the handoff. Retry only with a reason to expect a different result, up to three delegated attempts per unit.
@@ -125,7 +138,21 @@ node bin/cli.mjs config --repo . --unset
 - **Lead interrupted.** Only the host or user can resume it. [T3 portable handoffs](https://t3.codes/docs/portable-handoffs) may omit history and exclude attachments. For costly work, leave a short [checkpoint](templates/orchestrator-skill/references/brief-templates.md#checkpoint) in the thread with constraints, the last verified result, artifact locations and the next question. On resumption, reconcile current policy, actual changes and running tasks.
 - `verify` reports evidence, not a review verdict. Review the full candidate: commits since the base, staged and unstaged changes, and relevant untracked files. A mechanical rename may not need review; a one-line change to authorization might. See the [orchestrator skill](templates/orchestrator-skill/SKILL.md).
 
-Offline checks cannot establish savings in user intervention or cost. Whether the smaller C+ policy and verification setup retains the benefits of the full package remains a [hypothesis to test (Korean)](docs/decisions/2026-12-12-orchestration.ko.md).
+### Resuming interrupted work
+
+For costly Git work the Lead can save a short handoff at a verified milestone. Ask it to continue in the same T3 thread and checkout so it can reconcile that note with current evidence. To inspect the process directly, use the installed CLI.
+
+```sh
+echo "Keep existing edits. Parser checks passed. Next check empty input." | node "$HOME/.t3-lite-orch/cli/bin/cli.mjs" checkpoint --repo . --base HEAD --owned src,tests
+node "$HOME/.t3-lite-orch/cli/bin/cli.mjs" resume --repo .
+node "$HOME/.t3-lite-orch/cli/bin/cli.mjs" checkpoint --repo . --clear
+```
+
+- Use the original starting commit for the first save. The example assumes `HEAD` still points there. Later saves retain the baseline and scope. Use `--ignore` only for exact relative paths of unrelated files already untracked at the start. The fingerprint includes those files to detect overwrites and removals.
+- `resume` reruns strict scope checks. `unchanged` means the compared Git state and policy match. `review` reports a changed branch, commit, index, file content, policy or an incomplete fingerprint. `blocked` indicates a scope or test issue or an unavailable check. Both require attention and exit 1. A saved note carries no authority.
+- `~/.t3-lite-orch/handoffs/` stores the plain-text note, scope, baseline and hashes locally. The CLI does not copy file contents or chat history. Keep notes under 8,192 UTF-8 bytes and omit secrets. Normal uninstalls retain notes. Use `checkpoint --clear` to delete the matching record after completing the task.
+
+Savings in user intervention and cost and the relative benefits of the smaller C+ setup remain [hypotheses to test (Korean)](docs/decisions/2026-12-12-orchestration.ko.md).
 
 ### CLI reference
 
@@ -135,12 +162,12 @@ node bin/cli.mjs config [options]      # update policy/hosts via arrow-key UI or
 node bin/cli.mjs doctor                # verify store, policy, drift, host markers, skills & T3 discovery
 node "$HOME/.t3-lite-orch/cli/bin/cli.mjs" sync  # apply Hosts from policy.md (POSIX & PowerShell)
 node "$HOME/.t3-lite-orch/cli/bin/cli.mjs" verify --repo <root> --base <base> [--owned <csv>] [--ignore <csv>] [--strict] [--json]
-node bin/cli.mjs uninstall [--force]   # remove host markers & skills (--force removes ~/.t3-lite-orch cache too)
+node bin/cli.mjs uninstall [--force]   # remove host markers & skills (--force removes caches and handoffs too)
 ```
 
 | Option | Behavior |
 |---|---|
-| `--repo <root>` | Git repository path (with `verify` or `config`) or project name (with `config`) |
+| `--repo <root>` | Git checkout path or project name (name for `config` only) |
 | `--base <ref>` | Git revision to compare against |
 | `--owned <csv>` | Comma-separated owned paths (omit to inspect the full integrated diff) |
 | `--ignore <csv>` | Comma-separated pre-existing untracked paths to ignore |
@@ -150,7 +177,12 @@ node bin/cli.mjs uninstall [--force]   # remove host markers & skills (--force r
 | `--hosts <csv>` | Comma-separated host harnesses (`antigravity,claude,codex`) or `none` |
 | `--allow <csv>` | Exact instance/model IDs for workers, `none` or `inherit` |
 | `--fallback <csv>` | Approved worker replacement IDs for quota or outage, `none` or `inherit` |
-| `--candidates <csv>` | Check supplied IDs or `none` offline with `config --show --repo` only |
+| `--candidates <csv>` | Restrict `route` candidates or check saved filters with `config --show --repo` |
+| `--host <id>` | Current harness ID required by `route` |
+| `--pin <id>` / `--failed <csv>` | Named model or failed automatic workers on quota loss or outage |
+| `--effort <value>` | Require an effort value advertised in the cached model options |
+| `--thread <id>` | Thread key for `checkpoint` and `resume`, defaults to `T3CODE_THREAD_ID` |
+| `--clear` | Remove only the checkpoint for this thread and checkout |
 | `--prefer <csv>` | Preferred models/providers (e.g. `codex/*`) |
 | `--tight-quota <csv>` | Conserve for high-risk audits/failover (e.g. `antigravity/claude-*`) |
 | `--avoid <csv>` | Exclude from automatic selection |
@@ -160,13 +192,13 @@ node bin/cli.mjs uninstall [--force]   # remove host markers & skills (--force r
 | `--unset` | Remove a matching project override (with `config --repo`) |
 | `--target-home <path>` | Custom home root (for isolated testing) |
 | `--dry-run` | Preview planned changes without writing or deleting files |
-| `--force` | Overwrite caches on install / delete caches on uninstall |
+| `--force` | Overwrite caches on install / delete caches and handoffs on uninstall |
 | `--skip-t3-sync` | Skip syncing `~/.t3/userdata/providers/antigravity/*/config/skills` |
 | `--help`, `-h` | Show help |
 
 ### Installed files
 
-- `~/.t3-lite-orch/cli/` — self-contained agent backend (`sync`, `config`, `verify`, `doctor`). Gate 1 `verify` fails on out-of-scope changes or deleted tests, lists test files for inspection, and warns on added skip/focus markers (`--strict` fails on warnings). `diffStats` and `riskSignals` never determine `ok` or the exit code. If stats fail, JSON reports `diffStats: null`, `diffStatsError` and partial signals. `doctor` checks the installed CLI, shared skill, host markers and copies, broken symlinks, and stale unselected hosts.
+- `~/.t3-lite-orch/cli/` — self-contained agent backend. Gate 1 `verify` fails on out-of-scope changes or deleted tests, lists test files for inspection, and warns on added skip/focus markers (`--strict` fails on warnings). `diffStats` and `riskSignals` never determine `ok` or the exit code. If stats fail, JSON reports `diffStats: null`, `diffStatsError` and partial signals. `doctor` checks the installed CLI, shared skill, host markers and copies, broken symlinks, and stale unselected hosts.
 - `~/.t3-lite-orch/skills/t3-autonomous-orchestrator/` — single source of truth (`SKILL.md`, `references/routing-guide.md`, `references/brief-templates.md`)
 - `~/.t3-lite-orch/cache/` — `policy.md`, `models.md` (optional model notes), `outcomes.md` (≤ 40 rows)
 - Selected host entrypoints (non-destructive marker block + per-skill link/copy, never overwriting unrelated local skills):
@@ -176,7 +208,7 @@ node bin/cli.mjs uninstall [--force]   # remove host markers & skills (--force r
 
 ### Installation safeguards
 
-- Zero runtime npm dependencies; zero personal data, secrets, or hardcoded user paths
+- Zero runtime npm dependencies and no hardcoded personal data, secrets or user paths
 - Never reads T3 secret stores; never touches `~/.codex/config.toml` or `mcp_config.json`
 - Blocks writes through unexpected symlinks or paths outside target home
 - Upgrades unchanged legacy stock policy defaults on reinstall while preserving custom rules and `## Project Overrides`

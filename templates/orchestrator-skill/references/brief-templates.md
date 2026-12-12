@@ -78,7 +78,7 @@ For expensive work, a short thread update can also serve as a handoff. Reuse exi
 Goal and limits: <outcome, model/effort constraints, spending, data and approval boundaries>
 State: <checkout, original base, owned paths, pre-existing work, partial edits and active tasks>
 Verified: <command/result and artifact location or thread link>
-Open: <prior attempts and blocker, unchecked work, next question and what would change the decision>
+Open: <failed worker IDs and cause, unchecked work, next question and what would change the decision>
 ```
 
 ## Debug
