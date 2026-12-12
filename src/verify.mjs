@@ -1,5 +1,6 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 const isWin = process.platform === 'win32';
@@ -175,26 +176,205 @@ function scanWarnings(file, hunks) {
   return warningRules.flatMap(([rule], i) => [...matches[i]].sort().map(snippet => ({ file, rule, snippet })));
 }
 
+const ruleDoc = /(?:^|\/)(?:AGENTS|CLAUDE|GEMINI|SKILL)\.md$|^templates\/.+\.md$/i;
+const riskWord = /(?:^|[\/._-])(?:auth|oauth|jwt|security|crypto|secrets?|permissions?|rbac|acl|migrations?|schema|sql|payments?|billing)(?:$|[\/._-])/i;
+const riskManifest = /^\.github\/workflows\/|(?:^|\/)(?:Dockerfile(?:\.[^/]+)?|docker-compose[^/]*\.ya?ml|install\.[^/]+|package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|Cargo\.toml|pyproject\.toml|go\.mod|requirements[^/]*\.txt)$/i;
+const sourceRoots = new Set('src lib app apps packages pkg cmd internal services modules templates'.split(' '));
+
+function* nulFields(bytes) {
+  let start = 0;
+  for (let end; (end = bytes.indexOf(0, start)) !== -1; start = end + 1) {
+    yield bytes.subarray(start, end);
+  }
+}
+
+function worktreeStat(absolute, rootLength) {
+  // Reject paths whose ancestor inside the worktree is a symlink or junction.
+  for (let slash = absolute.indexOf(47, rootLength); slash !== -1; slash = absolute.indexOf(47, slash + 1)) {
+    const ancestor = fs.lstatSync(absolute.subarray(0, slash), { throwIfNoEntry: false });
+    if (!ancestor) return { stat: undefined, escaped: false };
+    if (!ancestor.isDirectory()) return { stat: undefined, escaped: ancestor.isSymbolicLink() };
+  }
+  return { stat: fs.lstatSync(absolute, { throwIfNoEntry: false }), escaped: false };
+}
+
+function filePrefix(absolute, stat) {
+  if (stat?.isSymbolicLink()) return fs.readlinkSync(absolute, { encoding: 'buffer' });
+  if (!stat?.isFile()) return null;
+  if (stat.size <= 8192) return fs.readFileSync(absolute);
+  const fd = fs.openSync(absolute, 'r');
+  try {
+    const prefix = Buffer.alloc(8192);
+    return prefix.subarray(0, fs.readSync(fd, prefix));
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function lineCount(bytes) {
+  let count = bytes.length && bytes.at(-1) !== 10 ? 1 : 0;
+  for (const byte of bytes) if (byte === 10) count++;
+  return count;
+}
+
+function netTextLines(before, after) {
+  if (before.equals(after)) return { added: 0, removed: 0 };
+  if (!before.length) return { added: lineCount(after), removed: 0 };
+  if (!after.length) return { added: 0, removed: lineCount(before) };
+  const dir = fs.mkdtempSync(path.join(tmpdir(), 'verify-diff-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'before'), before, { mode: 0o600 });
+    const diff = spawnSync('git', ['-c', 'core.autocrlf=false', 'diff', '--no-index', '--text', '--numstat',
+      '--no-ext-diff', '--no-textconv', '--', 'before', '-'], { cwd: dir, input: after, encoding: 'utf8' });
+    if (diff.error) throw diff.error;
+    if (diff.status === 0) return { added: 0, removed: 0 };
+    const match = /^(\d+)\t(\d+)\t/.exec(diff.stdout);
+    if (diff.status !== 1 || !match) throw new Error('git diff --no-index failed: ' + diff.stderr);
+    return { added: Number(match[1]), removed: Number(match[2]) };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function normalizeWorktreeEol(file, after, gitBytesInput) {
+  if (!after.includes(13)) return after;
+  const crlfOid = gitBytesInput(Buffer.from('a\r\n'), 'hash-object', '--stdin', '--path=' + file).toString().trim();
+  const lfOid = gitBytesInput(Buffer.from('a\n'), 'hash-object', '--stdin', '--path=' + file).toString().trim();
+  if (crlfOid !== lfOid) return after;
+  return Buffer.from(after.toString('latin1').replaceAll('\r\n', '\n'), 'latin1');
+}
+
+function collectLineStats(changedKeys, nameByKey, net, revision, untracked, root, gitBytes, gitBytesInput) {
+  const numstatBytes = gitBytes('diff', '--numstat', '-z', '--no-ext-diff', '--no-textconv', '--no-renames', revision, '--');
+  const lines = new Map();
+  for (const record of nulFields(numstatBytes)) {
+    const firstTab = record.indexOf(9);
+    const secondTab = record.indexOf(9, firstTab + 1);
+    if (firstTab === -1 || secondTab === -1) continue;
+    const added = record.subarray(0, firstTab).toString();
+    const removed = record.subarray(firstTab + 1, secondTab).toString();
+    const key = record.subarray(secondTab + 1).toString('latin1');
+    lines.set(key, added === '-' ? { binary: true } : { added: Number(added), removed: Number(removed) });
+  }
+
+  // Trust Git's counts unless attributes override binary detection or the index hides a replacement.
+  if (net.size) {
+    const paths = Buffer.from([...net.keys(), ''].join('\0'), 'latin1');
+    const attrs = [...nulFields(gitBytesInput(paths, 'check-attr', '-z', '--stdin', 'diff'))];
+    for (let i = 0; i < attrs.length; i += 3) {
+      if (attrs[i + 2].toString() !== 'unspecified') net.get(attrs[i].toString('latin1')).customDiff = true;
+    }
+  }
+  const deleted = new Set();
+  for (const key of changedKeys) {
+    const file = nameByKey.get(key);
+    const record = net.get(key);
+    const raw = untracked.get(key) ?? record?.raw;
+    if (!raw) continue;
+    const absolute = Buffer.concat([root, raw]);
+    const { stat, escaped } = worktreeStat(absolute, root.length);
+    if (escaped) {
+      lines.set(key, { added: 0, removed: 0 });
+      if (record?.status === 'D') deleted.add(key);
+      continue;
+    }
+    if (record?.status === 'D' && !stat?.isFile() && !stat?.isSymbolicLink()) deleted.add(key);
+    if (record?.mode === '160000' || (stat?.isDirectory() && !deleted.has(key))) continue;
+    const replaced = untracked.has(key) || (record?.status === 'D' && !deleted.has(key));
+    if (!replaced && !record?.customDiff) continue;
+    const prefix = filePrefix(absolute, stat);
+    if (prefix?.includes(0)) {
+      lines.set(key, { binary: true });
+      continue;
+    }
+    const before = record && record.mode !== '000000' ? gitBytes('cat-file', 'blob', record.oid) : Buffer.alloc(0);
+    if (before.subarray(0, 8192).includes(0)) {
+      lines.set(key, { binary: true });
+    } else if (replaced || lines.get(key)?.binary) {
+      const after = stat?.isFile() && stat.size > prefix.length ? fs.readFileSync(absolute) : prefix;
+      const normalizedAfter = after ? normalizeWorktreeEol(file, after, gitBytesInput) : Buffer.alloc(0);
+      lines.set(key, netTextLines(before, normalizedAfter));
+    }
+  }
+
+  return { lines, deleted };
+}
+
+function summarizeChanges(changedKeys, nameByKey, deleted, lines) {
+  const diffStats = {
+    changedFiles: changedKeys.length, sourceFiles: 0, testFiles: 0, docFiles: 0, sourceModules: [],
+    sourceAddedLines: 0, sourceDeletedLines: 0, sourceChurnLines: 0, testAddedLines: 0, testDeletedLines: 0, binaryFiles: 0,
+  };
+  const modules = new Set();
+  const signals = new Set();
+  let docChurn = 0;
+  for (const key of changedKeys) {
+    const file = nameByKey.get(key);
+    const { added = 0, removed = 0, binary = false } = lines.get(key) ?? {};
+    if (testPath.test(file) && nonCodeFixture.test(file)) continue;
+    if (isTestFile(file)) {
+      diffStats.testFiles++;
+      diffStats.testAddedLines += added;
+      diffStats.testDeletedLines += removed;
+    } else {
+      if (ruleDoc.test(file) || riskWord.test(file) || riskManifest.test(file)) signals.add('high-risk-path:' + file);
+      if (/\.(?:md|mdx|txt|rst|adoc)$/i.test(file) && !ruleDoc.test(file)) {
+        diffStats.docFiles++;
+        docChurn += added + removed;
+        continue;
+      }
+      diffStats.sourceFiles++;
+      diffStats.sourceAddedLines += added;
+      diffStats.sourceDeletedLines += removed;
+      const parts = file.split('/');
+      const module = parts.length >= 3 && sourceRoots.has(parts[0]) ? parts.slice(0, 2).join('/') : parts[0];
+      modules.add(parts.length === 1 ? '.' : module);
+      if (deleted.has(key)) signals.add('deleted-source-files');
+    }
+    if (binary) diffStats.binaryFiles++;
+  }
+  diffStats.sourceModules = [...modules].sort();
+  diffStats.sourceChurnLines = diffStats.sourceAddedLines + diffStats.sourceDeletedLines;
+  if (diffStats.sourceChurnLines >= 80) signals.add('source-churn>=80');
+  if (diffStats.binaryFiles) signals.add('binary-code-change');
+  if (diffStats.sourceFiles >= 3) signals.add('source-files>=3');
+  if (modules.size >= 2) signals.add('multi-module>=2');
+  if (diffStats.testDeletedLines > diffStats.testAddedLines) signals.add('test-net-deletion');
+  if (!diffStats.sourceFiles && docChurn >= 200) signals.add('large-doc-change>=200');
+  return { diffStats, signals };
+}
+
 export function verifyGate1({ repo = process.cwd(), base = null, owned, ignore, strict = false } = {}) {
-  const runGit = (cwd, ...args) => execFileSync('git', ['--literal-pathspecs', ...args], {
-    cwd, encoding: 'utf8', input: '', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 128 * 1024 * 1024,
+  const runGit = (cwd, input, ...args) => execFileSync('git', ['--literal-pathspecs', ...args], {
+    cwd, input, stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 128 * 1024 * 1024,
   });
-  const repoRoot = fs.realpathSync.native(runGit(path.resolve(repo), 'rev-parse', '--show-toplevel').replace(/\r?\n$/, ''));
-  const git = (...args) => runGit(repoRoot, ...args);
+  const repoRoot = fs.realpathSync.native(runGit(path.resolve(repo), '', 'rev-parse', '--show-toplevel').toString().replace(/\r?\n$/, ''));
+  const gitBytes = (...args) => runGit(repoRoot, '', ...args);
+  const gitBytesInput = (input, ...args) => runGit(repoRoot, input, ...args);
+  const git = (...args) => gitBytes(...args).toString();
   const resolve = ref => git('rev-parse', '--verify', '--end-of-options', ref + '^{commit}').trim();
   let head;
   try { head = resolve('HEAD'); } catch { /* A new repository has no HEAD yet. */ }
   const revision = base !== null ? resolve(base) : head ?? git('hash-object', '-t', 'tree', '--stdin').trim();
-  const changed = new Set();
+  const tracked = new Set();
   const deleted = new Set();
+  const nameByKey = new Map();
+  const registerRaw = raw => {
+    const key = raw.toString('latin1');
+    if (!nameByKey.has(key)) nameByKey.set(key, raw.toString());
+    return key;
+  };
 
+  const net = new Map();
   function collect(...args) {
-    const fields = git('diff', '--name-status', '-z', '--no-ext-diff', '--no-textconv', '--no-renames', ...args, '--').split('\0');
+    const fields = [...nulFields(gitBytes('diff', '--raw', '--no-abbrev', '-z', '--no-ext-diff', '--no-textconv', '--no-renames', ...args, '--'))];
     for (let i = 0; i + 1 < fields.length; i += 2) {
-      const status = fields[i];
-      const file = fields[i + 1];
-      changed.add(file);
-      if (status === 'D') deleted.add(file);
+      const [mode, , oid, , status] = fields[i].toString().slice(1).split(' ');
+      const raw = fields[i + 1];
+      const key = registerRaw(raw);
+      if (args.length === 1 && args[0] === revision) net.set(key, { raw, mode, oid, status });
+      tracked.add(key);
+      if (status === 'D') deleted.add(key);
     }
   }
   const comparisons = [];
@@ -208,42 +388,65 @@ export function verifyGate1({ repo = process.cwd(), base = null, owned, ignore, 
     : [];
   const ignoreMatchers = (Array.isArray(ignore) ? ignore : String(ignore ?? '').split(','))
     .map(value => normalizeOwned(value, repoRoot)).filter(Boolean).map(owner);
-  const untracked = new Set();
-  const ignoredUntrackedSet = new Set();
-  for (const file of git('ls-files', '--others', '--exclude-standard', '-z').split('\0').filter(Boolean)) {
+  const untracked = new Map();
+  const ignoredUntrackedKeys = new Set();
+  for (const raw of nulFields(gitBytes('ls-files', '--others', '--exclude-standard', '-z'))) {
+    const key = registerRaw(raw);
+    const file = nameByKey.get(key);
     const isExplicitlyOwned = hasOwnedFilter && owners.some(matches => matches(file));
-    if (!changed.has(file) && !isExplicitlyOwned && ignoreMatchers.some(matches => matches(file))) {
-      ignoredUntrackedSet.add(file);
+    if (!tracked.has(key) && !isExplicitlyOwned && ignoreMatchers.some(matches => matches(file))) {
+      ignoredUntrackedKeys.add(key);
       continue;
     }
-    untracked.add(file);
-    changed.add(file);
+    untracked.set(key, raw);
   }
 
-  const changedFiles = [...changed].sort();
-  const ignoredUntracked = [...ignoredUntrackedSet].sort();
+  const sortKeys = keys => [...keys].sort((a, b) => {
+    const na = nameByKey.get(a);
+    const nb = nameByKey.get(b);
+    return na < nb ? -1 : na > nb ? 1 : (a < b ? -1 : a > b ? 1 : 0);
+  });
+  const changedKeys = sortKeys(new Set([...tracked, ...untracked.keys()]));
+  const changedFiles = changedKeys.map(key => nameByKey.get(key));
+  const ignoredUntracked = sortKeys(ignoredUntrackedKeys).map(key => nameByKey.get(key));
   const outOfScope = hasOwnedFilter ? changedFiles.filter(file => !owners.some(matches => matches(file))) : [];
-  const changedTestFiles = changedFiles.filter(isTestFile);
-  const deletedTestFiles = changedTestFiles.filter(file => deleted.has(file));
+  const changedTestKeys = changedKeys.filter(key => isTestFile(nameByKey.get(key)));
+  const changedTestFiles = changedTestKeys.map(key => nameByKey.get(key));
+  const deletedTestFiles = changedTestKeys.filter(key => deleted.has(key)).map(key => nameByKey.get(key));
 
-  const testWarnings = changedTestFiles.filter(file => !deleted.has(file)).flatMap(file => {
-    const hunks = comparisons.flatMap(args =>
-      parseDiffHunks(git('diff', '-U10', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', ...args, '--', file)));
-    const absolute = path.join(repoRoot, file);
-    if (untracked.has(file) && fs.lstatSync(absolute, { throwIfNoEntry: false })?.isFile()) {
-      hunks.push(fs.readFileSync(absolute, 'utf8').split(/\r?\n/).map(text => ({ text, added: true })));
+  const root = Buffer.from(repoRoot + path.sep);
+  const testWarnings = changedTestKeys.filter(key => !deleted.has(key)).flatMap(key => {
+    const file = nameByKey.get(key);
+    const hunks = tracked.has(key) ? comparisons.flatMap(args =>
+      parseDiffHunks(git('diff', '-U10', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', ...args, '--', file))) : [];
+    if (untracked.has(key)) {
+      const absolute = Buffer.concat([root, untracked.get(key)]);
+      if (worktreeStat(absolute, root.length).stat?.isFile()) {
+        hunks.push(fs.readFileSync(absolute, 'utf8').split(/\r?\n/).map(text => ({ text, added: true })));
+      }
     }
     return scanWarnings(file, hunks);
   });
   const ok = !outOfScope.length && !deletedTestFiles.length && !(strict && testWarnings.length);
+  let diffStats = null, diffStatsError, signals = new Set();
+  try {
+    const { lines, deleted: netDeleted } = collectLineStats(changedKeys, nameByKey, net, revision, untracked, root, gitBytes, gitBytesInput);
+    ({ diffStats, signals } = summarizeChanges(changedKeys, nameByKey, netDeleted, lines));
+  } catch (error) {
+    diffStatsError = error.message;
+  }
+  if (deletedTestFiles.length) signals.add('deleted-test-files');
+  if (testWarnings.length) signals.add('test-warnings');
+  const riskSignals = [...signals].sort();
   const summary = `${ok ? 'PASS' : 'FAIL'}: ${changedFiles.length} changed, ${outOfScope.length} out of scope, ${deletedTestFiles.length} deleted test files, ${changedTestFiles.length} changed test files`
     + (testWarnings.length ? `, ${testWarnings.length} test warnings` : '');
-  return { ok, repo: repoRoot, base, changedFiles, outOfScope, deletedTestFiles, changedTestFiles, testWarnings, ignoredUntracked, summary };
+  return { ok, repo: repoRoot, base, changedFiles, outOfScope, deletedTestFiles, changedTestFiles, testWarnings, ignoredUntracked, summary, diffStats, diffStatsError, riskSignals };
 }
 
 export function runVerify({ json = false, strict = false, ...options } = {}) {
   const result = verifyGate1({ ...options, strict });
   const deletedSet = new Set(result.deletedTestFiles);
+  const d = result.diffStats;
   console.log(json ? JSON.stringify(result, null, 2) : [
     result.summary,
     ...result.outOfScope.map(file => 'Out of scope: ' + file),
@@ -251,6 +454,9 @@ export function runVerify({ json = false, strict = false, ...options } = {}) {
     ...result.changedTestFiles.filter(file => !deletedSet.has(file)).map(file => 'Review test diff: ' + file),
     ...result.testWarnings.map(w => `Warning (${w.rule}): ${w.file}: ${w.snippet}`),
     ...result.ignoredUntracked.map(file => 'Ignored untracked: ' + file),
+    d ? `Diff stats: ${d.sourceFiles} source (+${d.sourceAddedLines}/-${d.sourceDeletedLines}, ${d.sourceChurnLines} churn), ${d.testFiles} test (+${d.testAddedLines}/-${d.testDeletedLines}), ${d.docFiles} doc`
+      : `Diff stats: unavailable (${result.diffStatsError})`,
+    `Risk signals${d ? '' : ' (partial)'}: ${result.riskSignals.join(', ') || 'none'}`,
   ].join('\n'));
   if (!result.ok) process.exitCode = 1;
   return result;

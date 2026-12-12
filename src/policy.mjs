@@ -3,11 +3,19 @@ import { SUPPORTED_HOSTS } from './t3-discovery.mjs'
 export const VALID_HOSTS = SUPPORTED_HOSTS.map(host => host.id)
 
 export const PRESETS = {
+  lead: {
+    id: 'lead',
+    label: 'Lead Orchestrator',
+    description: 'Choose delegation, effort, and independent review based on the task and remaining risk.',
+    scopeGate: 'Main acts as Lead: set goals, constraints, and completion criteria, integrate the work, and verify the result. Handle clear, self-contained work directly. Delegate when context isolation, independent parallel work, a separate worktree, or a different model or provider adds value.',
+    effortPolicy: 'Match effort to complexity and the cost of mistakes. For shallow results, try higher supported effort before adding instructions or switching models.',
+    reviewPolicy: 'Seek independent review on user request, when required by project rules, or when a fresh perspective could materially reduce remaining risk. Risk signals and retries are evidence, not triggers.',
+  },
   balanced: {
     id: 'balanced',
     label: 'Balanced',
     description: 'Use standard routing, effort, and review.',
-    scopeGate: 'Handle simple questions and edits to 1–2 files directly on main.',
+    scopeGate: 'Handle focused, self-contained tasks directly on main. Delegate when parallel work, context isolation, or cross-model routing helps.',
     effortPolicy: 'T0: low. T1: low–medium. T2: high–xhigh. Escalate effort before switching models.',
     reviewPolicy: 'Require review for security, auth, data risk, or multi-module changes.',
   },
@@ -15,21 +23,53 @@ export const PRESETS = {
     id: 'token-saver',
     label: 'Token Saver',
     description: 'Limit delegation, effort, and review to work that benefits from them.',
-    scopeGate: 'Handle simple questions and edits to up to 3 small files directly on main. Avoid delegating low-value research.',
+    scopeGate: 'Keep work on main by default. Delegate only when parallelism, worktree isolation, or specialized model routing clearly outweighs the handoff cost.',
     effortPolicy: 'T0 and T1: low. T2: medium–high. Reserve xhigh and max for escalation after failure.',
     reviewPolicy: 'Require review only for security, auth, irreversible data risk, or large cross-module refactors.',
   },
   'quality-first': {
     id: 'quality-first',
     label: 'Quality First',
-    description: 'Delegate early and verify changes independently.',
-    scopeGate: 'Delegate multi-file work early and verify with independent review.',
+    description: 'Clean Lead with always-on independent T2 review and higher reasoning effort.',
+    scopeGate: 'Main acts as Lead and handles focused work directly. Delegate when context isolation, parallel work, or a different model perspective helps.',
     effortPolicy: 'T0: low. T1: medium. T2: high–xhigh. Allow max for the hardest tasks.',
-    reviewPolicy: 'Require independent T2 review for all non-trivial multi-file or behavior-changing edits.',
+    reviewPolicy: 'Always delegate independent fresh-context T2 review (prefer a different model family from the implementer) for code changes; separate BLOCKER vs NIT and cap fix loops at 2 rounds.',
   },
 }
 
-export const DEFAULT_POLICY = { preset: 'balanced', hosts: ['antigravity'], prefer: [], tightQuota: [], avoid: [] }
+// Only changed values need migration. Unchanged stock values still match PRESETS.
+const legacyDefaults = {
+  'lead': {
+    scopeGate: [
+      'Main sets goals, reviews delegated direction briefs, and coordinates integration. Delegate design, code edits, and review; handle only pure Q&A, policy edits, or trivial 1-2 line fixes directly.',
+      'Main sets goals, reviews delegated direction briefs, and coordinates integration. Delegate design, code edits, and review; handle only pure Q&A, policy edits, mechanical Git/CLI, or trivial 1-2 line fixes directly.',
+    ],
+    effortPolicy: [
+      'T0: low. T1: low–medium. T2 (design, complex implementation, review): medium–high. Escalate effort before switching models.',
+      'T0: low. T1: low–medium. T2 (design, complex implementation, review): medium–high. Escalate supported reasoning effort before adding instructions or switching models.',
+    ],
+    reviewPolicy: [
+      'Always delegate independent fresh-context review (prefer a different model family from the implementer) for code changes; separate BLOCKER vs NIT and cap fix loops at 2 rounds.',
+      'Delegate independent fresh-context T2 review (prefer a different model family from the implementer) when verify reports any risk signal, after any retry (Attempt >= 2), or on user request; separate BLOCKER vs NIT and cap fix loops at 2 rounds.',
+    ],
+  },
+  'balanced': {
+    scopeGate: ['Handle simple questions and edits to 1–2 files directly on main.'],
+  },
+  'token-saver': {
+    scopeGate: ['Handle simple questions and edits to up to 3 small files directly on main. Avoid delegating low-value research.'],
+  },
+  'quality-first': {
+    scopeGate: [
+      'Delegate multi-file work early and verify with independent review.',
+      'Main sets goals, reviews delegated direction briefs, and coordinates integration. Delegate design, code edits, and review; handle only pure Q&A, policy edits, or trivial 1-2 line fixes directly.',
+      'Main acts as Lead and handles focused work directly. Delegate when context isolation, parallel work, or a different model perspective helps. Always delegate independent fresh-context T2 review for code changes with higher reasoning effort.',
+    ],
+    reviewPolicy: ['Require independent T2 review for all non-trivial multi-file or behavior-changing edits.'],
+  },
+}
+
+export const DEFAULT_POLICY = { preset: 'lead', hosts: ['antigravity'], prefer: [], tightQuota: [], avoid: [] }
 
 function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && [Object.prototype, null].includes(Object.getPrototypeOf(value))
@@ -96,7 +136,7 @@ export function normalizePolicy(input = {}) {
   }
   for (const [key, value] of [['scopeGate', scopeGate], ['effortPolicy', effortPolicy], ['reviewPolicy', reviewPolicy]]) {
     const trimmed = typeof value === 'string' ? value.trim() : ''
-    if (trimmed && trimmed !== presetDefaults[key]) overrides[key] = trimmed
+    if (trimmed && trimmed !== presetDefaults[key] && !legacyDefaults[preset][key]?.includes(trimmed)) overrides[key] = trimmed
   }
   return {
     preset,
@@ -151,6 +191,32 @@ export function renderPolicyMd(policy) {
 
 const projectOverridesHeading = /^\s*##\s+project overrides\s*$/i
 const projectOverrideBullet = /^\s*-\s*(.+):\s+([^:=\s]+\s*=.*)$|^\s*-\s*(.+?):(?![\\/])\s*(.*?)\s*$/
+const policyField = /^(\s*-\s*(Preset|Scope Gate|Effort Policy|Gate 2 Review|Hosts|Prefer|Tight-Quota|Avoid)\s*:\s*)(.*?)(\s*)$/i
+const fieldMap = {
+  preset: 'preset',
+  'scope gate': 'scopeGate',
+  'effort policy': 'effortPolicy',
+  'gate 2 review': 'reviewPolicy',
+  hosts: 'hosts',
+  prefer: 'prefer',
+  'tight-quota': 'tightQuota',
+  avoid: 'avoid',
+}
+
+export function upgradeLegacyPolicyMd(rawText, preset) {
+  if (!Object.hasOwn(legacyDefaults, preset)) return rawText
+  let inProjects = false
+  return rawText.replace(/[^\r\n]+/g, line => {
+    if (/^\s*#{1,6}\s/.test(line)) inProjects = projectOverridesHeading.test(line)
+    if (inProjects) return line
+    const match = line.match(policyField)
+    if (!match) return line
+    const key = fieldMap[match[2].toLowerCase()]
+    return legacyDefaults[preset][key]?.includes(match[3])
+      ? match[1] + PRESETS[preset][key] + match[4]
+      : line
+  })
+}
 
 export function updatePolicyProjectOverridesMd(rawText, policy) {
   const normalized = normalizePolicy(policy)
@@ -226,16 +292,6 @@ export function updatePolicyProjectOverridesMd(rawText, policy) {
 
 export function parsePolicyMd(text, { requireHosts = false } = {}) {
   const policy = {}
-  const fieldMap = {
-    preset: 'preset',
-    'scope gate': 'scopeGate',
-    'effort policy': 'effortPolicy',
-    'gate 2 review': 'reviewPolicy',
-    hosts: 'hosts',
-    prefer: 'prefer',
-    'tight-quota': 'tightQuota',
-    avoid: 'avoid',
-  }
   let inProjects = false
   for (const line of text.split(/\r?\n/)) {
     if (/^\s*#{1,6}\s/.test(line)) {
@@ -257,9 +313,9 @@ export function parsePolicyMd(text, { requireHosts = false } = {}) {
       policy.projects[match[1].trim()] = Object.fromEntries(fields)
       continue
     }
-    const match = line.match(/^\s*-\s*(Preset|Scope Gate|Effort Policy|Gate 2 Review|Hosts|Prefer|Tight-Quota|Avoid)\s*:\s*(.*?)\s*$/i)
+    const match = line.match(policyField)
     if (!match) continue
-    policy[fieldMap[match[1].toLowerCase()]] = match[2]
+    policy[fieldMap[match[2].toLowerCase()]] = match[3]
   }
   if (requireHosts && !policy.hosts?.split(',').some(host => host.trim())) {
     throw new Error('Sync requires an explicit Hosts field (use none to pause).')

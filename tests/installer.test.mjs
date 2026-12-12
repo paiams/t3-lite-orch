@@ -8,6 +8,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { removeMarkerBlock, upsertMarkerBlock } from '../src/config-merge.mjs';
+import { PRESETS } from '../src/policy.mjs';
 import { runConfig, runDoctor, runInstall, runUninstall } from '../src/installer.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -113,7 +114,7 @@ test('CLI installs into shared store, preserves original backup and user cache a
   assert.equal(read(path.join(home, storeDir, 'skills', orchestrator.skillName, 'SKILL.md')), expectedSkill);
   assert.equal(read(path.join(home, '.gemini/config/skills', orchestrator.skillName, 'SKILL.md')), expectedSkill);
   assert.equal(read(path.join(t3Config, 'skills', orchestrator.skillName, 'SKILL.md')), expectedSkill);
-  assert.match(read(path.join(home, storeDir, 'cache/policy.md')), /- Preset: balanced/);
+  assert.match(read(path.join(home, storeDir, 'cache/policy.md')), /- Preset: lead/);
 
   // User edits outcomes.md cache; normal reinstall must preserve it and never overwrite .t3orch.bak
   const outcomesPath = path.join(home, storeDir, 'cache/outcomes.md');
@@ -128,7 +129,7 @@ test('CLI installs into shared store, preserves original backup and user cache a
   // Doctor reports all expected items present
   const doc = runCli(home, ['doctor']);
   assert.equal(doc.status, 0, doc.stderr);
-  assert.match(doc.stdout, /policy\.md present \(preset: balanced, hosts: antigravity\)/);
+  assert.match(doc.stdout, /policy\.md present \(preset: lead, hosts: antigravity\)/);
   assert.match(doc.stdout, /antigravity marker .* present/);
   assert.match(doc.stdout, /SKILL\.md present/);
   assert.match(doc.stdout, /inst-1[\\/]config[\\/]skills[\\/]t3-autonomous-orchestrator[\\/]SKILL\.md present/);
@@ -173,6 +174,9 @@ test('multi-host install and live config updates connect/disconnect harnesses cl
   assert.match(read(path.join(home, '.codex/AGENTS.md')), /t3-autonomous-orchestrator:start/);
   assert.equal(read(path.join(home, '.claude/skills', orchestrator.skillName, 'SKILL.md')), expectedSkill);
   assert.equal(read(path.join(home, '.agents/skills', orchestrator.skillName, 'SKILL.md')), expectedSkill);
+  const routing = read(path.join(home, '.agents/skills', orchestrator.skillName, 'references/routing-guide.md'));
+  assert.match(routing, /fork_turns: "none".*reasoning_effort/);
+  assert.match(routing, /target\.options\.reasoningEffort/);
 
   // config --show prints saved policy
   const shown = runCli(home, ['config', '--show']);
@@ -238,7 +242,7 @@ test('interactive wizard reads T3 cache models via arrow-key UI and supports Esc
 
   // Interactive selection:
   // 1/4 Hosts (detected: antigravity, codex checked) -> Enter
-  // 2/4 Preset (balanced -> Down -> token-saver) -> Enter
+  // 2/4 Preset (lead -> Down twice -> token-saver) -> Enter
   // 3/4 Tight-Quota (items: antigravity/*, antigravity/claude-opus-5-5, codex/*, codex/gpt-6.2-sol)
   //     -> Down (index 1: antigravity/claude-opus-5-5), Space, Enter
   // 4/4 Prefer -> Down, Down (index 2: codex/*), Space, Enter
@@ -247,7 +251,7 @@ test('interactive wizard reads T3 cache models via arrow-key UI and supports Esc
     const pending = runInstall({ targetHome: home, interactive: true, stdin, stdout });
     const keys = [
       '\r',
-      '\x1b[B', '\r',
+      '\x1b[B', '\x1b[B', '\r',
       '\x1b[B', ' ', '\r',
       '\x1b[B', '\x1b[B', ' ', '\r',
     ];
@@ -682,8 +686,8 @@ test('wizard preset change preserves Project Overrides and sync detaches Antigra
   stdout.columns = 100;
   stdout.rows = 30;
   const pending = runConfig({ targetHome: home, interactive: true, stdin, stdout });
-  // Step 1/4 Hosts -> Enter, Step 2/4 Preset (balanced -> Down -> token-saver) -> Enter (no T3 cache so skips 3/4 & 4/4)
-  for (const key of ['\r', '\x1b[B', '\r']) {
+  // Step 1/4 Hosts -> Enter, Step 2/4 Preset (lead -> Down twice -> token-saver) -> Enter (no T3 cache so skips 3/4 & 4/4)
+  for (const key of ['\r', '\x1b[B', '\x1b[B', '\r']) {
     await new Promise(resolve => setTimeout(resolve, 10));
     stdin.write(key);
   }
@@ -895,10 +899,10 @@ test('config --repo creates, merges, resolves, dry-runs, supports bare project n
   assert.equal(merged.status, 0, merged.stderr);
   assert.match(read(policyPath), /preset=quality-first, prefer=codex\/\*\|claude\/\*, tight-quota=antigravity\/claude-\*, avoid=codex\/mini/);
 
-  // Resolve effective policy via --show --repo (while global --show stays balanced)
+  // Resolve effective policy via --show --repo (while global --show stays lead)
   const globalShown = runWithGit(backendCli, ['config', '--show']);
   assert.equal(globalShown.status, 0);
-  assert.match(globalShown.stdout, /^- Preset: balanced$/m);
+  assert.match(globalShown.stdout, /^- Preset: lead$/m);
 
   const repoShown = runWithGit(backendCli, ['config', '--show', '--repo', nestedDir]);
   assert.equal(repoShown.status, 0, repoShown.stderr);
@@ -1200,4 +1204,40 @@ test('doctor reports Drift check: OK on clean install and diagnoses CLI, store s
   assert.equal(missingHostsDoc.status, 0);
   assert.match(missingHostsDoc.stdout, /policy\.md ERROR:.*explicit Hosts field/);
   assert.match(missingHostsDoc.stdout, /^Drift check: [1-9]\d* issue\(s\) detected$/m);
+});
+
+test('reinstall previews and upgrades legacy defaults without rewriting custom rules or project notes', t => {
+  const home = temporaryHome(t);
+  const file = path.join(home, storeDir, 'cache', 'policy.md');
+  const legacyScope = 'Handle simple questions and edits to 1–2 files directly on main.';
+  const raw = [
+    '# Routing', '- Preset: balanced', '- Hosts: none', '- Scope Gate: ' + legacyScope,
+    '- Gate 2 Review: Ask the maintainer.', '<!-- keep my note -->',
+    '## Project Overrides', '- repo: preset=quality-first', 'Local notes',
+  ].join('\r\n');
+  fixture(file, raw);
+  const preview = runCli(home, ['install', '--dry-run']);
+  assert.equal(preview.status, 0, preview.stderr);
+  assert.match(preview.stdout, /Would upgrade legacy policy defaults/);
+  assert.equal(read(file), raw);
+  const installed = runCli(home, ['install', '--yes']);
+  assert.equal(installed.status, 0, installed.stderr);
+  assert.equal(read(file), raw.replace(legacyScope, PRESETS.balanced.scopeGate));
+  const again = runCli(home, ['install', '--dry-run']);
+  assert.equal(again.status, 0, again.stderr);
+  assert.doesNotMatch(again.stdout, /Would upgrade legacy|Would write [^\n]*policy\.md/i);
+});
+
+test('reinstall upgrades v1.0.1 quality-first defaults and preserves custom effort', t => {
+  const home = temporaryHome(t);
+  const file = path.join(home, storeDir, 'cache', 'policy.md');
+  const scopeGate = 'Delegate multi-file work early and verify with independent review.';
+  const reviewPolicy = 'Require independent T2 review for all non-trivial multi-file or behavior-changing edits.';
+  const raw = ['- Preset: quality-first', '- Hosts: none', '- Scope Gate: ' + scopeGate,
+    '- Effort Policy: Ask before escalating.', '- Gate 2 Review: ' + reviewPolicy].join('\n');
+  fixture(file, raw);
+  const installed = runCli(home, ['install', '--yes']);
+  assert.equal(installed.status, 0, installed.stderr);
+  const defaults = PRESETS['quality-first'];
+  assert.equal(read(file), raw.replace(scopeGate, defaults.scopeGate).replace(reviewPolicy, defaults.reviewPolicy));
 });

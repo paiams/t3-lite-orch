@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, realpathSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, truncateSync, writeFileSync, rmSync, symlinkSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -129,6 +129,7 @@ test('flags deleted test files across worktree, index, and commits while listing
   // Subdirectory invocation must resolve repository root and report exact test lists
   const result = verifyGate1({ repo: path.join(repo, 'src/nested'), base });
   assert.equal(result.ok, false);
+  assert.ok(result.riskSignals.includes('deleted-test-files'));
   assert.deepEqual(result.deletedTestFiles, [
     'spec/deleted.js',
     'tests/committed-del.test.mjs',
@@ -212,6 +213,7 @@ test('reports sorted warnings from each Git state and fails only in strict mode'
   const base = 'HEAD~1';
   const result = verify({ base });
   assert.equal(result.ok, true);
+  assert.ok(result.riskSignals.includes('test-warnings'));
   assert.deepEqual(result.testWarnings, expected);
   assert.match(result.summary, /, 4 test warnings$/);
   assert.equal(verify({ base, strict: true }).ok, false);
@@ -367,6 +369,13 @@ test('requires explicit untracked exclusions and still checks staged, committed,
   assert.match(cliRun.stdout, /Ignored untracked: \.serena\/project\.yml/);
   assert.match(cliRun.stdout, /Ignored untracked: \.vscode\/settings\.json/);
 
+  assert.match(cliRun.stdout, /Diff stats: 1 source \(\+1\/-1, 2 churn\), 0 test \(\+0\/-0\), 0 doc\r?\nRisk signals: none/);
+  const jsonRun = spawnSync(process.execPath, [cliPath, 'verify', '--repo', repo, '--ignore', '.serena,.vscode', '--json'], { encoding: 'utf8' });
+  assert.equal(jsonRun.status, 0, jsonRun.stderr);
+  const report = JSON.parse(jsonRun.stdout);
+  assert.equal(report.diffStats.sourceChurnLines, 2);
+  assert.deepEqual(report.riskSignals, []);
+
   // Staging .serena/ (e.g., via git add -A) must still fail out-of-scope
   rmSync(path.join(repo, '.vscode'), { recursive: true, force: true });
   git('add', '.serena/project.yml');
@@ -386,4 +395,264 @@ test('requires explicit untracked exclusions and still checks staged, committed,
   const modifiedTracked = verify({ ...options, base: trackedBase });
   assert.equal(modifiedTracked.ok, false);
   assert.deepEqual(modifiedTracked.outOfScope, ['.serena/project.yml']);
+});
+
+test('an untracked replacement cannot hide a committed skip from strict verification', t => {
+  const { git, put, commit, verify } = fixture(t);
+  put('base', 'base');
+  commit();
+  put('new.test.js', 'test.skip("committed", fn);\n');
+  commit();
+  git('rm', '--cached', 'new.test.js');
+  put('new.test.js', 'test.only("local", fn);\n');
+  const options = { base: 'HEAD~1' };
+  assert.deepEqual(verify(options).testWarnings.map(w => w.rule), ['focus-marker', 'skip-marker']);
+  put('new.test.js', 'test("local", fn);\n');
+  assert.equal(verify(options).ok, true);
+  assert.equal(verify({ ...options, strict: true }).ok, false);
+});
+
+test('a large tracked binary needs no buffered blob to report its replacement', t => {
+  const { repo, put, commit, verify } = fixture(t);
+  put('asset.bin', '');
+  truncateSync(path.join(repo, 'asset.bin'), 129 * 1024 * 1024);
+  commit();
+  put('asset.bin', 'small\n');
+  const result = verify();
+  assert.equal(result.ok, true);
+  assert.equal(result.diffStats.binaryFiles, 1);
+  assert.deepEqual(result.riskSignals, ['binary-code-change']);
+});
+
+test('replacing a directory with a file preserves deleted source churn', t => {
+  const { git, put, commit, verify } = fixture(t);
+  put('src/a/big.js', 'old\n'.repeat(100));
+  commit();
+  git('rm', '-r', 'src/a');
+  put('src/a', 'replacement\n');
+  git('add', 'src');
+  const result = verify();
+  assert.equal(result.diffStats.sourceDeletedLines, 100);
+  assert.equal(result.diffStats.sourceAddedLines, 1);
+  assert.ok(result.riskSignals.includes('source-churn>=80'));
+});
+
+test('unavailable advisory stats do not mask Gate 1 or change its exit code', t => {
+  const { repo, git, put, commit } = fixture(t);
+  put('source.js', 'old\n');
+  commit();
+  git('rm', '--cached', 'source.js');
+  put('source.js', 'new\n');
+  put('new.test.js', 'test.skip("local", fn);\n');
+  const temp = path.join(repo, 'source.js');
+  const cli = fileURLToPath(new URL('../bin/cli.mjs', import.meta.url));
+  const run = (...args) => spawnSync(process.execPath, [cli, 'verify', '--repo', repo, ...args], {
+    encoding: 'utf8', env: { ...process.env, TMPDIR: temp, TEMP: temp, TMP: temp },
+  });
+  const normal = run();
+  assert.equal(normal.status, 0, normal.stderr);
+  assert.match(normal.stdout, /Diff stats: unavailable/);
+  const strict = run('--strict', '--json');
+  assert.equal(strict.status, 1, strict.stderr);
+  const report = JSON.parse(strict.stdout);
+  assert.equal(report.diffStats, null);
+  assert.ok(report.diffStatsError);
+  assert.deepEqual(report.riskSignals, ['test-warnings']);
+  assert.equal(report.testWarnings[0].rule, 'skip-marker');
+});
+
+test('counts net changes once across commit, index and worktree', t => {
+  const { put, commit, git, verify } = fixture(t);
+  put('src/a.js', 'base\n');
+  commit();
+  put('src/a.js', 'committed\n');
+  commit();
+  put('src/a.js', 'staged\n');
+  git('add', '.');
+  put('src/a.js', 'worktree\nsecond\n');
+  put('tests/auth.js', 'check\r\n');
+  const result = verify({ base: 'HEAD~1' });
+  assert.deepEqual(result.diffStats, {
+    changedFiles: 2, sourceFiles: 1, testFiles: 1, docFiles: 0, sourceModules: ['src'],
+    sourceAddedLines: 2, sourceDeletedLines: 1, sourceChurnLines: 3, testAddedLines: 1, testDeletedLines: 0, binaryFiles: 0,
+  });
+  assert.deepEqual(result.riskSignals, []);
+});
+
+test('reports source thresholds, deleted paths, binary and test churn', t => {
+  const { repo, put, commit, verify } = fixture(t);
+  put('src/auth/a.ts', 'old\n');
+  put('tests/payment.ts', 'one\ntwo\n');
+  commit();
+  rmSync(path.join(repo, 'src/auth/a.ts'));
+  put('src/billing/b.ts', 'new\n'.repeat(79));
+  put('src/billing/image.bin', Buffer.from([1, 0]));
+  put('tests/payment.ts', 'one\n');
+  const result = verify();
+  assert.equal(result.ok, true);
+  assert.equal(result.diffStats.binaryFiles, 1);
+  assert.equal(result.diffStats.sourceChurnLines, 80);
+  assert.deepEqual(result.diffStats.sourceModules, ['src/auth', 'src/billing']);
+  assert.deepEqual(result.riskSignals, ['binary-code-change', 'deleted-source-files', 'high-risk-path:src/auth/a.ts',
+    'high-risk-path:src/billing/b.ts', 'high-risk-path:src/billing/image.bin', 'multi-module>=2', 'source-churn>=80',
+    'source-files>=3', 'test-net-deletion']);
+});
+
+test('distinguishes pure documentation, prompt files and delimited risk paths', t => {
+  const { put, verify } = fixture(t);
+  put('README.md', 'line\n'.repeat(199));
+  assert.deepEqual(verify().riskSignals, []);
+  put('README.md', 'line\n'.repeat(200));
+  assert.deepEqual(verify().riskSignals, ['large-doc-change>=200']);
+  const risky = ['SKILL.md', 'templates/demo.md', 'package.json', '.github/workflows/check.yml', 'refresh-jwt.ts'];
+  for (const file of [...risky, 'token-saver.js', 'tokenizer.js', 'design-tokens.js', 'tests/jwt.js']) put(file, 'line');
+  const { riskSignals, diffStats } = verify();
+  assert.deepEqual(riskSignals, [...risky.map(file => 'high-risk-path:' + file), 'multi-module>=2', 'source-files>=3'].sort());
+  assert.equal(diffStats.docFiles, 1);
+  assert.equal(diffStats.sourceFiles, 8);
+  assert.deepEqual(diffStats.sourceModules, ['.', '.github', 'templates']);
+});
+
+test('recreated staged deletions use net source churn and preserve deleted test warnings', t => {
+  const { git, put, commit, verify } = fixture(t);
+  const source = 'src/main.js';
+  const spec = 'tests/main.js';
+  const original = Array.from({ length: 40 }, (_, i) => i + '\n').join('');
+  put(source, original);
+  put(spec, 'test(fn);\n');
+  commit();
+  git('rm', source, spec);
+  put(source, original);
+  put(spec, 'test(fn);\n');
+  const identical = verify();
+  assert.equal(identical.diffStats.sourceChurnLines, 0);
+  assert.deepEqual(identical.riskSignals, ['deleted-test-files']);
+  assert.deepEqual(identical.deletedTestFiles, [spec]);
+
+  put(source, original.replace('19\n', 'updated\nextra\n'));
+  const modified = verify();
+  assert.equal(modified.diffStats.sourceAddedLines, 2);
+  assert.equal(modified.diffStats.sourceDeletedLines, 1);
+  assert.deepEqual(modified.riskSignals, ['deleted-test-files']);
+});
+
+test('test fixtures stay outside code and path risk counts even when deleted', t => {
+  const { repo, put, commit, verify } = fixture(t);
+  const file = 'tests/auth/fixtures/response.json';
+  put(file, '{}\n');
+  const check = () => {
+    const result = verify();
+    assert.deepEqual(result.changedFiles, [file]);
+    assert.deepEqual(result.changedTestFiles, []);
+    assert.deepEqual(result.diffStats.sourceModules, []);
+    assert.equal(result.diffStats.sourceFiles, 0);
+    assert.equal(result.diffStats.sourceChurnLines, 0);
+    assert.deepEqual(result.riskSignals, []);
+  };
+  check();
+  commit();
+  rmSync(path.join(repo, file));
+  check();
+});
+
+test('binary classification follows content across Git states and diff attributes', t => {
+  const { git, put, commit, verify } = fixture(t);
+  put('.gitattributes', '*.data -diff\n*.raw diff\n');
+  commit();
+  const base = git('rev-parse', 'HEAD').toString().trim();
+  put('text.data', 'one\ntwo\n');
+  put('binary.raw', Buffer.from([1, 0, 2]));
+  const check = (added, removed, deleted = false, revision = base) => {
+    const { diffStats, riskSignals } = verify({ base: revision });
+    assert.equal(diffStats.sourceAddedLines, added);
+    assert.equal(diffStats.sourceDeletedLines, removed);
+    assert.equal(diffStats.binaryFiles, 1);
+    assert.deepEqual(riskSignals, deleted ? ['binary-code-change', 'deleted-source-files'] : ['binary-code-change']);
+  };
+  check(2, 0);
+  git('add', '.');
+  check(2, 0);
+  commit();
+  check(2, 0);
+  git('rm', 'text.data', 'binary.raw');
+  check(0, 2, true, 'HEAD');
+});
+
+test('untracked paths retain filesystem bytes during verification', t => {
+  const { repo, verify } = fixture(t);
+  const name = process.platform === 'linux' ? Buffer.from([0xff, 46, 106, 115]) : Buffer.from('é.js');
+  const absolute = Buffer.concat([Buffer.from(repo + path.sep), name]);
+  writeFileSync(absolute, 'one\ntwo');
+  try {
+    const result = verify();
+    assert.deepEqual(result.changedFiles, [name.toString()]);
+    assert.equal(result.diffStats.sourceAddedLines, 2);
+    assert.deepEqual(verify({ ignore: '*' }).ignoredUntracked, [name.toString()]);
+  } finally {
+    rmSync(absolute);
+  }
+});
+
+test('recreated CRLF staged deletion, binary-to-text replacement, colliding non-UTF-8 tests, and external junction stay accurate', t => {
+  // 1. Recreated CRLF file after staged deletion respects repo autocrlf normalization
+  {
+    const { git, put, commit, verify } = fixture(t);
+    git('config', 'core.autocrlf', 'true');
+    const crlf = Array.from({ length: 40 }, (_, i) => `line ${i}\r\n`).join('');
+    put('src/crlf.js', crlf);
+    commit();
+    git('rm', 'src/crlf.js');
+    put('src/crlf.js', crlf);
+    const res = verify();
+    assert.equal(res.diffStats.sourceChurnLines, 0);
+    assert.deepEqual(res.riskSignals, []);
+  }
+
+  // 2. Replacing a binary file with plain text keeps binary-code-change without crashing
+  {
+    const { put, commit, verify } = fixture(t);
+    put('.gitattributes', '*.raw diff\n');
+    put('src/blob.bin', Buffer.from([1, 0, 2, 3]));
+    put('src/attr.raw', Buffer.from([4, 0, 5, 6]));
+    commit();
+    put('src/blob.bin', 'now plain text\n');
+    put('src/attr.raw', 'also plain text\n');
+    const res = verify();
+    assert.equal(res.ok, true);
+    assert.equal(res.diffStats.binaryFiles, 2);
+    assert.ok(res.riskSignals.includes('binary-code-change'));
+  }
+
+  // 3. External junction replacing a tracked directory does not read outside the worktree
+  {
+    const { repo, put, commit, verify } = fixture(t);
+    put('src/sub/file.js', 'inside\n');
+    commit();
+    const outside = mkdtempSync(path.join(tmpdir(), 'gate1-outside-'));
+    t.after(() => rmSync(outside, { recursive: true, force: true }));
+    writeFileSync(path.join(outside, 'file.js'), 'external\n'.repeat(100));
+    rmSync(path.join(repo, 'src/sub'), { recursive: true, force: true });
+    symlinkSync(outside, path.join(repo, 'src/sub'), 'junction');
+    const res = verify();
+    assert.ok(res.diffStats.sourceChurnLines <= (process.platform === 'win32' ? 0 : 1));
+    assert.ok(!res.riskSignals.includes('source-churn>=80'));
+  }
+
+  // 4. Distinct non-UTF-8 POSIX test filenames do not collide or drop --strict warnings
+  if (process.platform === 'linux') {
+    const { repo, verify } = fixture(t);
+    const first = Buffer.concat([Buffer.from(repo + path.sep), Buffer.from([0xfe]), Buffer.from('.test.js')]);
+    const second = Buffer.concat([Buffer.from(repo + path.sep), Buffer.from([0xff]), Buffer.from('.test.js')]);
+    writeFileSync(first, 'test.skip("a", () => {});\n');
+    writeFileSync(second, 'test("b", () => {});\n');
+    try {
+      const res = verify({ strict: true });
+      assert.equal(res.changedFiles.length, 2);
+      assert.equal(res.testWarnings.length, 1);
+      assert.equal(res.ok, false);
+    } finally {
+      rmSync(first, { force: true });
+      rmSync(second, { force: true });
+    }
+  }
 });
