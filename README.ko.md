@@ -128,7 +128,19 @@ node bin/cli.mjs route --repo . --host codex --failed "one/model"
 
 `route`는 준비된 로컬 T3 모델과 [사용량 기록](https://t3.codes/docs/usage)을 읽습니다. 현재 호스트, 허용·제외 목록, 지원 옵션, 한도 소진 여부를 검사하고 `target`과 제외 이유를 JSON으로 반환합니다. 후보가 없으면 `target`은 `null`이고 종료 코드는 1입니다. 실제 한도 오류나 장애가 발생하면 `--failed`로 이번 작업에서 실패한 ID를 모두 넘깁니다. 이때는 `Fallback`에 남은 후보만 검토합니다. 지목한 모델에는 `--pin`을 사용하며 임의로 교체하지 않습니다.
 
-일반 작업에서는 `Tight-Quota`를 아껴 둡니다. 대체 시에도 일반 후보를 먼저 보고, 같은 조건에서는 잔여량이 확인된 후보, `Prefer`에 해당하는 후보, 잔여 비율이 큰 후보 순으로 봅니다. 여러 한도가 적용되면 가장 적게 남은 비율을 씁니다. 수치가 없거나 10분이 지났거나 갱신 시각이 지난 기록은 `unknown`입니다. 연결 방식에 따라 T3가 수치를 제공하지 않을 수 있습니다. 리드는 실제 위임 전에 호스트의 현재 기능, 대화와 사용자 규칙, 자료 전달 권한과 비용을 확인합니다. CLI는 계정 조회, 워커 실행, 과금 통제를 하지 않습니다.
+일반 작업에서는 `Tight-Quota`를 아껴 둡니다. 대체 시에도 일반 후보를 먼저 보고, 같은 조건에서는 잔여량이 확인된 후보, `Prefer`에 해당하는 후보, 잔여 비율이 큰 후보 순으로 봅니다. 여러 한도가 적용되면 가장 적게 남은 비율을 씁니다. 수치가 없거나 10분이 넘었거나 갱신 시각이 지난 기록은 `unknown`입니다. 연결 방식에 따라 T3가 수치를 제공하지 않을 수 있습니다. 리드는 실제 위임 전에 호스트의 현재 기능, 대화와 사용자 규칙, 자료 전달 권한과 비용을 확인합니다. CLI는 구독 서비스에 직접 접속하거나 워커를 실행하거나 과금을 통제하지 않습니다.
+
+#### CLIProxy 사용량 제공자 연결
+
+모델 요청과 [T3 사용량 허브](https://t3.codes/docs/usage)가 같은 서버의 서로 다른 주소를 쓸 때, `~/.t3-lite-orch/cache/usage-hubs.json`에 확인한 주소 쌍을 저장할 수 있습니다. 왼쪽은 모델 연결 주소, 오른쪽은 T3에 등록한 허브 주소입니다. 주소가 같으면 양쪽에 같은 값을 씁니다. HTTPS 출처만 허용하며 키나 경로를 넣지 마세요.
+
+```json
+{ "https://gateway.example": "https://usage.example" }
+```
+
+`route`는 허용된 후보의 기본 사용량을 알 수 없을 때만 실행 중인 로컬 T3에서 해당 허브의 최신 기록을 읽습니다. T3 CLI의 `orchestration:read` 권한을 30초 기한으로 발급받아 조회 직후 회수합니다. 허브에 직접 접속하거나 관리 키를 읽지 않습니다. 매핑 파일을 지우면 연결이 꺼집니다. `--target-home`에서는 로컬 서버 조회를 생략합니다.
+
+`source: cliproxy`일 때 `accounts`는 해당 모델을 제공하는 계정의 상태별 수입니다. `basis: best-account`의 `remainingPercent`는 사용 가능한 계정 중 가장 여유 있는 한 계정의 잔여율입니다. 계정별 비율을 합산하지 않습니다. 모든 대상 계정의 소진을 확인해야 후보에서 제외합니다. 자료가 누락되거나 오래됐으면 `unknown`으로 남을 수 있습니다.
 
 ### 위임, 중단과 검증
 
@@ -200,7 +212,7 @@ node bin/cli.mjs uninstall [--force]   # 하네스 마커·스킬 제거 (--forc
 
 - `~/.t3-lite-orch/cli/` — 에이전트용 CLI. Gate 1 `verify`는 담당 범위 밖의 변경이나 테스트 파일 삭제가 있으면 실패합니다. 직접 검토할 테스트 파일을 나열하고 새 skip/focus 마커를 경고합니다(`--strict`에서는 실패). `diffStats`와 `riskSignals`는 `ok`나 종료 코드를 바꾸지 않습니다. 통계 집계가 실패하면 JSON에 `diffStats: null`, `diffStatsError`와 확인된 신호만 표시합니다. `doctor`는 설치된 CLI와 공용 스킬, 하네스 마커와 복사본, 깨진 심볼릭 링크, 비활성 호스트에 남은 항목을 점검합니다.
 - `~/.t3-lite-orch/skills/t3-autonomous-orchestrator/` — 단일 원본 (`SKILL.md`, `references/routing-guide.md`, `references/brief-templates.md`)
-- `~/.t3-lite-orch/cache/` — `policy.md`, `models.md` (선택적 모델 메모), `outcomes.md` (최대 40행)
+- `~/.t3-lite-orch/cache/` — `policy.md`, `models.md` (선택적 모델 메모), `outcomes.md` (최대 40행), `usage-hubs.json` (선택적 허브 주소 매핑)
 - 선택한 하네스 진입점 (비파괴 마커 블록 + 스킬 단위 링크/복사, 다른 로컬 스킬 무접촉):
   - `antigravity`: `~/.gemini/GEMINI.md`, `~/.gemini/config/skills/t3-autonomous-orchestrator`, `~/.t3/userdata/providers/antigravity/*/config/skills`
   - `claude`: `~/.claude/CLAUDE.md`, `~/.claude/skills/t3-autonomous-orchestrator`

@@ -1,5 +1,6 @@
 import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs'
 import { basename, join } from 'node:path'
+import { Worker } from 'node:worker_threads'
 
 export const SUPPORTED_HOSTS = [
   {
@@ -19,6 +20,27 @@ export const SUPPORTED_HOSTS = [
 function isActive(provider) {
   return provider.enabled === true && provider.status === 'ready'
 }
+
+function httpsOrigin(value) {
+  if (typeof value !== 'string' || !/^https:\/\/[^/?#@\\\s]+\/?$/i.test(value)) return
+  return URL.canParse(value) ? new URL(value).origin : undefined
+}
+
+export function usageHubs(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw Error('Expected a usage hub mapping')
+  const hubs = new Map()
+  for (const [endpoint, source] of Object.entries(input)) {
+    const from = httpsOrigin(endpoint)
+    const to = httpsOrigin(source)
+    if (!from || !to) throw Error('Usage hub mappings require HTTPS origins without credentials, paths or queries')
+    if (hubs.has(from)) throw Error('Duplicate usage hub mapping')
+    hubs.set(from, to)
+  }
+  return hubs
+}
+
+const date = value => typeof value === 'string' && /^\d{4}-\d\d-\d\dT/.test(value) ? Date.parse(value) : NaN
+const fresh = (checked, now) => Number.isFinite(checked) && checked <= now && now - checked <= 10 * 60_000
 
 function appliesToModel(window, driver, slug, windows) {
   if (window.modelIds && !window.modelIds.includes(slug)) return false
@@ -41,10 +63,9 @@ function appliesToModel(window, driver, slug, windows) {
 export function modelQuota(limits, driver, slug, now = Date.now()) {
   const unknown = reason => ({ state: 'unknown', reason })
   if (!limits || limits.needsUsageAccess || limits.unavailable) return unknown('unavailable')
-  const date = value => typeof value === 'string' && /^\d{4}-\d\d-\d\dT/.test(value) ? Date.parse(value) : NaN
   const checked = date(limits.checkedAt)
   // Allow two normal T3 refresh intervals. A timestamp alone never confirms a reset.
-  if (!Number.isFinite(checked) || checked > now || now - checked > 10 * 60_000) return unknown('stale')
+  if (!fresh(checked, now)) return unknown('stale')
   if (!Array.isArray(limits.windows)) return unknown('missing')
   const active = []
   let incomplete = false
@@ -75,6 +96,75 @@ export function modelQuota(limits, driver, slug, now = Date.now()) {
   return { state: 'available', checkedAt, remainingPercent: 100 - Math.max(...active.map(w => w.used)) }
 }
 
+export function hubQuota(sources, origin, driver, slug, now = Date.now()) {
+  const unknown = reason => ({ source: 'cliproxy', state: 'unknown', reason })
+  if (!Array.isArray(sources)) return unknown('hub-unavailable')
+  const matches = sources.filter(s => s?.kind === 'cliproxy' && httpsOrigin(s.origin) === origin &&
+    httpsOrigin(s.endpoint ?? s.origin) === origin)
+  if (matches.length !== 1) return unknown('hub-unconfirmed')
+  const [hub] = matches
+  if (hub.error || !Array.isArray(hub.accounts) ||
+      (hub.unreadProviders !== undefined && !Array.isArray(hub.unreadProviders))) return unknown('hub-unavailable')
+  if (!fresh(date(hub.checkedAt), now)) return unknown('stale')
+
+  const accounts = { available: 0, exhausted: 0, unknown: 0 }
+  let best
+  const resets = []
+  for (const account of hub.accounts) {
+    if (account?.driver !== driver) continue
+    if (!Array.isArray(account.models)) {
+      accounts.unknown++
+      continue
+    }
+    if (!account.models.includes(slug)) continue
+    const quota = modelQuota(account.usageLimits, driver, slug, now)
+    accounts[quota.state]++
+    if (quota.state === 'available' && (!best || quota.remainingPercent > best.remainingPercent)) best = quota
+    if (quota.resetsAt) resets.push(date(quota.resetsAt))
+  }
+  // Each request can use one account. Percentages across plans cannot be added.
+  if (best) return { ...best, source: 'cliproxy', basis: 'best-account', accounts }
+  if (!accounts.exhausted || accounts.unknown || hub.unreadProviders?.includes(driver)) {
+    return { ...unknown('hub-incomplete'), accounts }
+  }
+  const resetsAt = resets.length === accounts.exhausted ? new Date(Math.min(...resets)).toISOString() : undefined
+  return { state: 'exhausted', source: 'cliproxy', checkedAt: new Date(date(hub.checkedAt)).toISOString(), resetsAt, accounts }
+}
+
+async function readHubQuotas(requests) {
+  // End the one-shot reader after its reply, even if the server delays the WebSocket close.
+  const reader = new Worker(new URL('./t3-hub-reader.mjs', import.meta.url), { workerData: requests, execArgv: [] })
+  try {
+    return await new Promise(resolve => {
+      reader.once('message', resolve)
+      reader.once('error', () => resolve(null))
+      reader.once('exit', () => resolve(null))
+    })
+  } finally {
+    await reader.terminate()
+  }
+}
+
+export async function fillHubQuotas(providers, choices, read = readHubQuotas) {
+  const eligible = new Set(choices.map(choice => choice.id))
+  const models = []
+  const requests = []
+  for (const { hub, driver, instanceId, models: catalog } of providers) {
+    if (!hub) continue
+    for (const model of catalog) {
+      if (model.quota.state !== 'unknown' || !eligible.has(instanceId + '/' + model.slug)) continue
+      models.push(model)
+      requests.push({ hub, driver, slug: model.slug })
+    }
+  }
+  if (!models.length) return false
+  const quotas = await read(requests)
+  for (const [index, model] of models.entries()) {
+    model.quota = quotas?.[index] ?? { state: 'unknown', source: 'cliproxy', reason: 'local-t3-unavailable' }
+  }
+  return true
+}
+
 function modelEffort(model) {
   const descriptors = model.capabilities?.optionDescriptors
   if (!Array.isArray(descriptors)) return
@@ -84,7 +174,7 @@ function modelEffort(model) {
   if (values.length) return { id: option.id, values }
 }
 
-export function discoverT3Providers(home, { includeInactive = false, routing = false } = {}) {
+export function discoverT3Providers(home, { includeInactive = false, routing = false, hubs } = {}) {
   const t3 = join(home, '.t3')
   const cache = join(t3, 'caches')
   let files
@@ -112,6 +202,7 @@ export function discoverT3Providers(home, { includeInactive = false, routing = f
 
     const id = typeof instanceId === 'string' && instanceId ? instanceId : basename(file, '.json')
     if (routing && id !== instanceId) continue
+    const hub = routing && hubs?.get(httpsOrigin(entry.auth?.endpoint))
     const models = new Map()
     for (const model of Array.isArray(cacheModels) ? cacheModels : []) {
       const slug = model?.slug
@@ -122,6 +213,7 @@ export function discoverT3Providers(home, { includeInactive = false, routing = f
     }
     providers.push({
       instanceId: id,
+      ...(hub ? { hub } : {}),
       displayName: typeof displayName === 'string' && displayName ? displayName : id,
       driver: typeof driver === 'string' ? driver : '',
       enabled: enabled === true,

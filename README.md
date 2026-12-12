@@ -128,7 +128,19 @@ node bin/cli.mjs route --repo . --host codex --failed "one/model"
 
 `route` reads ready models and [usage snapshots](https://t3.codes/docs/usage) from the local T3 cache. It checks the current host, model filters, supported options and exhausted windows. JSON output includes a proposed `target` and reasons for exclusions. If no candidate qualifies, `target` is `null` and the command exits 1. After a confirmed quota failure or outage, pass all failed IDs for that unit with `--failed` to consider only approved replacements. Keep a named model fixed with `--pin`.
 
-Routine choices conserve `Tight-Quota` models. Replacements also favor regular candidates. Within a group, prefer confirmed headroom, then `Prefer` matches, then the largest remaining percentage. The tightest applicable window limits each candidate. Missing observations, snapshots older than ten minutes and elapsed reset times yield `unknown`. Some T3 connections expose no quota data. The Lead checks live capabilities, free-form constraints, sharing permission and cost before dispatch. The CLI cannot query accounts, enforce billing limits or launch workers.
+Routine choices conserve `Tight-Quota` models. Replacements also favor regular candidates. Within a group, prefer confirmed headroom, then `Prefer` matches, then the largest remaining percentage. The tightest applicable window limits each candidate. Missing observations, snapshots older than ten minutes and elapsed reset times yield `unknown`. Some T3 connections expose no quota data. The Lead checks live capabilities, free-form constraints, sharing permission and cost before dispatch. The CLI does not contact subscription providers directly, enforce billing limits or launch workers.
+
+#### Connect a CLIProxy usage provider
+
+If a model endpoint and a [T3 usage hub](https://t3.codes/docs/usage) are two addresses for the same service, opt in with `~/.t3-lite-orch/cache/usage-hubs.json`. Map the model endpoint on the left to the configured hub on the right. Use the same value twice for identical addresses. Supply only verified HTTPS origins without credentials or paths.
+
+```json
+{ "https://gateway.example": "https://usage.example" }
+```
+
+Only when eligible models lack a native reading does `route` consult the running local T3 server. It requests a 30-second `orchestration:read` session from the T3 CLI and revokes it after reading the latest hub snapshot. It never contacts the hub directly or reads its management key. Remove the mapping file to opt out. `--target-home` always skips the live connection.
+
+For `source: cliproxy`, `accounts` counts matching accounts by status. With `basis: best-account`, `remainingPercent` represents the most available single account after applying each account's tightest limit. Percentages are never summed. Only confirmed exhaustion across all matching accounts rules out the model. Incomplete or stale readings can yield `unknown`.
 
 ### Delegation, interruptions and verification
 
@@ -200,7 +212,7 @@ node bin/cli.mjs uninstall [--force]   # remove host markers & skills (--force r
 
 - `~/.t3-lite-orch/cli/` — self-contained agent backend. Gate 1 `verify` fails on out-of-scope changes or deleted tests, lists test files for inspection, and warns on added skip/focus markers (`--strict` fails on warnings). `diffStats` and `riskSignals` never determine `ok` or the exit code. If stats fail, JSON reports `diffStats: null`, `diffStatsError` and partial signals. `doctor` checks the installed CLI, shared skill, host markers and copies, broken symlinks, and stale unselected hosts.
 - `~/.t3-lite-orch/skills/t3-autonomous-orchestrator/` — single source of truth (`SKILL.md`, `references/routing-guide.md`, `references/brief-templates.md`)
-- `~/.t3-lite-orch/cache/` — `policy.md`, `models.md` (optional model notes), `outcomes.md` (≤ 40 rows)
+- `~/.t3-lite-orch/cache/` — `policy.md`, `models.md` (optional model notes), `outcomes.md` (≤ 40 rows), `usage-hubs.json` (optional hub mapping)
 - Selected host entrypoints (non-destructive marker block + per-skill link/copy, never overwriting unrelated local skills):
   - `antigravity`: `~/.gemini/GEMINI.md`, `~/.gemini/config/skills/t3-autonomous-orchestrator`, plus `~/.t3/userdata/providers/antigravity/*/config/skills`
   - `claude`: `~/.claude/CLAUDE.md`, `~/.claude/skills/t3-autonomous-orchestrator`

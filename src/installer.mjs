@@ -29,7 +29,9 @@ import {
   buildModelChoiceItems,
   discoverHosts,
   discoverT3Providers,
+  fillHubQuotas,
   getDefaultHosts,
+  usageHubs,
 } from './t3-discovery.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -966,7 +968,21 @@ async function run(mode, options = {}) {
   }
 
   if (mode === 'route') {
-    const result = routeWorker(currentPolicy().effective, discoverT3Providers(home, { routing: true }), options);
+    const { effective } = currentPolicy();
+    const hubFile = path.join(storeCache, 'usage-hubs.json');
+    let hubs;
+    if (targetHome === undefined && effective.hosts.includes(options.host) && fs.existsSync(hubFile)) {
+      assertWritableFile(hubFile);
+      let mapping;
+      try { mapping = JSON.parse(read(hubFile)); }
+      catch { throw Error('Cannot read usage-hubs.json as JSON'); }
+      hubs = usageHubs(mapping);
+    }
+    const providers = discoverT3Providers(home, { routing: true, hubs });
+    let result = routeWorker(effective, providers, options);
+    if (hubs?.size && result.target && await fillHubQuotas(providers, result.choices)) {
+      result = routeWorker(effective, providers, options);
+    }
     console.log(JSON.stringify(result, null, 2));
     if (!result.target) process.exitCode = 1;
     return result;
