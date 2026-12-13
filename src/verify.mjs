@@ -1,4 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -344,7 +345,33 @@ function summarizeChanges(changedKeys, nameByKey, deleted, lines) {
   return { diffStats, signals };
 }
 
-export function verifyGate1({ repo = process.cwd(), base = null, owned, ignore, strict = false } = {}) {
+function hashCandidate(hash, root, keys) {
+  const buffer = Buffer.alloc(64 * 1024);
+  for (const key of keys) {
+    const raw = Buffer.from(key, 'latin1');
+    const absolute = Buffer.concat([root, raw]);
+    const { stat, escaped } = worktreeStat(absolute, root.length);
+    hash.update(raw).update('\0' + (stat?.mode ?? 'missing') + '\0');
+    if (escaped || (stat && !stat.isFile() && !stat.isSymbolicLink())) return null;
+    if (!stat) continue;
+    const content = createHash('sha256');
+    if (stat.isSymbolicLink()) {
+      content.update(fs.readlinkSync(absolute, { encoding: 'buffer' }));
+    } else {
+      const fd = fs.openSync(absolute, 'r');
+      try {
+        let count;
+        while ((count = fs.readSync(fd, buffer))) content.update(buffer.subarray(0, count));
+      } finally {
+        fs.closeSync(fd);
+      }
+    }
+    hash.update(content.digest());
+  }
+  return hash.digest('hex');
+}
+
+export function verifyGate1({ repo = process.cwd(), base = null, owned, ignore, strict = false, snapshot = false } = {}) {
   const runGit = (cwd, input, ...args) => execFileSync('git', ['--literal-pathspecs', ...args], {
     cwd, input, stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 128 * 1024 * 1024,
   });
@@ -355,6 +382,8 @@ export function verifyGate1({ repo = process.cwd(), base = null, owned, ignore, 
   const resolve = ref => git('rev-parse', '--verify', '--end-of-options', ref + '^{commit}').trim();
   let head;
   try { head = resolve('HEAD'); } catch { /* A new repository has no HEAD yet. */ }
+  if (snapshot && !head) throw new Error('A checkpoint requires a Git commit.');
+  const hash = snapshot ? createHash('sha256') : null;
   const revision = base !== null ? resolve(base) : head ?? git('hash-object', '-t', 'tree', '--stdin').trim();
   const tracked = new Set();
   const deleted = new Set();
@@ -367,7 +396,10 @@ export function verifyGate1({ repo = process.cwd(), base = null, owned, ignore, 
 
   const net = new Map();
   function collect(...args) {
-    const fields = [...nulFields(gitBytes('diff', '--raw', '--no-abbrev', '-z', '--no-ext-diff', '--no-textconv', '--no-renames', ...args, '--'))];
+    const bytes = gitBytes('diff', '--raw', '--no-abbrev', '-z', '--no-ext-diff', '--no-textconv', '--no-renames', ...args, '--');
+    // Index blob IDs catch staged edits even if the working copy was restored.
+    if (args[0] === '--cached') hash?.update(bytes);
+    const fields = [...nulFields(bytes)];
     for (let i = 0; i + 1 < fields.length; i += 2) {
       const [mode, , oid, , status] = fields[i].toString().slice(1).split(' ');
       const raw = fields[i + 1];
@@ -387,7 +419,7 @@ export function verifyGate1({ repo = process.cwd(), base = null, owned, ignore, 
       .map(value => normalizeOwned(value, repoRoot)).filter(Boolean).map(owner)
     : [];
   const ignoreMatchers = (Array.isArray(ignore) ? ignore : String(ignore ?? '').split(','))
-    .map(value => normalizeOwned(value, repoRoot)).filter(Boolean).map(owner);
+    .map(value => normalizeOwned(value, repoRoot)).filter(Boolean).map(pattern => snapshot ? file => file === pattern : owner(pattern));
   const untracked = new Map();
   const ignoredUntrackedKeys = new Set();
   for (const raw of nulFields(gitBytes('ls-files', '--others', '--exclude-standard', '-z'))) {
@@ -440,7 +472,12 @@ export function verifyGate1({ repo = process.cwd(), base = null, owned, ignore, 
   const riskSignals = [...signals].sort();
   const summary = `${ok ? 'PASS' : 'FAIL'}: ${changedFiles.length} changed, ${outOfScope.length} out of scope, ${deletedTestFiles.length} deleted test files, ${changedTestFiles.length} changed test files`
     + (testWarnings.length ? `, ${testWarnings.length} test warnings` : '');
-  return { ok, repo: repoRoot, base, changedFiles, outOfScope, deletedTestFiles, changedTestFiles, testWarnings, ignoredUntracked, summary, diffStats, diffStatsError, riskSignals };
+  const result = { ok, repo: repoRoot, base, changedFiles, outOfScope, deletedTestFiles, changedTestFiles, testWarnings, ignoredUntracked, summary, diffStats, diffStatsError, riskSignals };
+  if (snapshot) result.snapshot = {
+    base: revision, head, branch: git('rev-parse', '--abbrev-ref', 'HEAD').trim(),
+    digest: hashCandidate(hash, root, [...changedKeys, ...sortKeys(ignoredUntrackedKeys)]),
+  };
+  return result;
 }
 
 export function runVerify({ json = false, strict = false, ...options } = {}) {

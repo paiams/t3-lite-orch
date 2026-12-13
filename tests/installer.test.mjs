@@ -197,6 +197,78 @@ test('multi-host install and live config updates connect/disconnect harnesses cl
   assert.equal(read(codexConfig), 'model = "gpt-6.2-sol"\n');
 });
 
+test('installed policy checks simulated worker candidates before and after a quota loss without dispatching', t => {
+  const home = temporaryHome(t);
+  const file = path.join(home, storeDir, 'cache/policy.md');
+  const install = runCli(home, ['install', '--hosts', 'codex', '--allow', 'one/model,two/model,two/other,two/private-x',
+    '--prefer', 'one/*,new/*', '--avoid', 'two/private-*,two/other', '--tight-quota', 'two/*']);
+  assert.equal(install.status, 0, install.stderr);
+  const cli = path.join(home, storeDir, 'cli/bin/cli.mjs');
+  const config = (...args) => {
+    const result = spawnSync(process.execPath, [cli, 'config', '--target-home', home, ...args],
+      { cwd: home, encoding: 'utf8', env: { ...process.env, HOME: home, USERPROFILE: home } });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout;
+  };
+  const check = candidates => config('--show', '--repo', '.', '--candidates', candidates);
+  const all = 'one/model,two/model,two/other,two/private-x,one/new,new/model';
+  const initial = check(all);
+  assert.match(initial, /^- Within policy: one\/model, two\/model$/m);
+  assert.match(initial, /^- Worker replacements: none$/m);
+
+  config('--repo', '.', '--preset', 'quality-first', '--fallback', 'two/model,two/other,two/private-x,new/model');
+  config('--preset', 'balanced');
+  const saved = read(file);
+  assert.equal(runCli(home, ['install', '--yes']).status, 0);
+  const quota = check('two/model,two/other,two/private-x,new/model');
+  assert.match(quota, /^- Preset: quality-first$/m);
+  assert.match(config('--show', '--repo', '.'), /^- Fallback: two\/model$/m);
+  assert.match(saved, /fallback=two\/model\|two\/other\|two\/private-x\|new\/model/);
+  assert.match(quota, /^- Within policy: two\/model$/m);
+  assert.match(quota, /^- Worker replacements: two\/model$/m);
+  assert.match(check('none'), /^- Worker replacements: none$/m);
+  assert.match(check('new/model'), /^- Within policy: none$/m);
+  assert.equal(read(file), saved);
+
+  for (const args of [['--candidates', all], ['--show', '--candidates', all], ['--show', '--repo', '.', '--candidates', 'two/*'],
+    ['--allow', ''], ['--repo', '.', '--fallback', 'two/*'], ['--repo', '.', '--unset', '--allow', 'none']]) {
+    assert.equal(runCli(home, ['config', ...args]).status, 1, args.join(' '));
+    assert.equal(read(file), saved);
+  }
+  config('--repo', '.', '--allow', 'one/model');
+  assert.match(check(all), /^- Worker replacements: none$/m);
+  assert.match(config('--show', '--repo', '.'), /^- Fallback: none$/m);
+  config('--repo', '.', '--allow', 'inherit', '--fallback', 'none');
+  assert.match(check(all), /^- Within policy: one\/model, two\/model$/m);
+  assert.match(check(all), /^- Worker replacements: none$/m);
+  config('--hosts', 'none');
+  assert.match(check(all), /^- Within policy: none$/m);
+});
+
+test('worker policy edits preserve notes and offline checks require an installed policy with explicit hosts', t => {
+  const home = temporaryHome(t);
+  const file = path.join(home, storeDir, 'cache/policy.md');
+  const check = ['config', '--show', '--repo', '.', '--candidates', 'one/m'];
+  assert.equal(runCli(home, check).status, 1);
+  const notes = '\r\n## Project Overrides\r\n- app: preset=lead\r\nKeep this project note.\r\n' +
+    '\r\n## Notes\r\n- Fallback: example/model\r\n';
+  const original = '# Routing\r\nKeep my limits.\r\n## Settings\r\n- Effort Policy: Never escalate.\r\n- Avoid: one/*' + notes;
+  fixture(file, original);
+  assert.equal(runCli(home, check).status, 1);
+  assert.equal(read(file), original);
+  for (const cmd of ['install', 'config']) {
+    const result = runCli(home, [cmd, '--hosts', 'codex', '--allow', 'one/m', '--fallback', 'none', '--avoid', 'two/*']);
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(read(file).endsWith(notes));
+    assert.match(read(file), /Keep my limits\.\r\n/);
+    assert.match(read(file), /- Effort Policy: Never escalate\.\r\n/);
+    assert.match(runCli(home, check).stdout, /^- Within policy: one\/m$/m);
+  }
+  assert.equal(runCli(home, ['config', '--allow', 'inherit', '--fallback', 'inherit']).status, 0);
+  assert.ok(read(file).endsWith(notes));
+  assert.doesNotMatch(read(file).split('## Project Overrides')[0], /- (Allow|Fallback):/);
+});
+
 test('interactive wizard reads T3 cache models via arrow-key UI and supports Esc cancel without side effects', async t => {
   const home = temporaryHome(t);
   t.mock.method(console, 'log', () => {});
@@ -495,6 +567,11 @@ test('linked checkout inherits the main repository policy until it has its own o
     assert.match(show(), /^- Preset: token-saver$/m);
     assert.match(show(nested), /^- Preset: token-saver$/m);
   }
+  fixture(policy, base + '- auth repo: allow=one/model|two/model, fallback=two/model\n' +
+    '- worker: preset=token-saver, allow=one/model|new/model\n- nested: fallback=new/model\n');
+  assert.match(show(nested), /^- Allow: one\/model$/m);
+  assert.match(show(nested), /^- Fallback: none$/m);
+  assert.equal(show(nested), show());
 });
 
 test('relative project lookup, command-specific flags and T3 preflight', t => {
@@ -672,7 +749,7 @@ test('sync fails cleanly when policy.md is missing or a host marker is malformed
 test('wizard preset change preserves Project Overrides and sync detaches Antigravity T3 store-skills symlink on Hosts: none', async t => {
   const home = temporaryHome(t);
   t.mock.method(console, 'log', () => {});
-  assert.equal(runCli(home, ['install', '--hosts', 'antigravity']).status, 0);
+  assert.equal(runCli(home, ['install', '--hosts', 'antigravity', '--allow', 'one/m,two/m', '--fallback', 'two/m']).status, 0);
 
   // Add Project Overrides to policy.md, then change global preset via interactive wizard
   const policyPath = path.join(home, storeDir, 'cache/policy.md');
@@ -696,6 +773,8 @@ test('wizard preset change preserves Project Overrides and sync detaches Antigra
   assert.match(updatedPolicy, /- Preset: token-saver/);
   assert.match(updatedPolicy, /## Project Overrides/);
   assert.match(updatedPolicy, /- my-repo: preset=quality-first/);
+  assert.match(updatedPolicy, /^- Allow: one\/m, two\/m$/m);
+  assert.match(updatedPolicy, /^- Fallback: two\/m$/m);
 
   // T3 provider config/skills linked directly to shared storeSkills must be unlinked when paused via sync
   const t3Config = path.join(home, '.t3/userdata/providers/antigravity/linked-inst/config');

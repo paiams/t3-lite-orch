@@ -2,29 +2,36 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { extractMarkerBlock, removeMarkerBlock, upsertMarkerBlock } from './config-merge.mjs';
 import {
   DEFAULT_POLICY,
   PRESETS,
-  normalizeList,
+  PROJECT_FIELDS,
   normalizePolicy,
   parsePolicyMd,
   projectKey,
   removeProjectOverride,
   renderPolicyMd,
   resolvePolicyForProject,
+  routeWorker,
   setProjectOverride,
+  updatePolicyFieldsMd,
   updatePolicyProjectOverridesMd,
   upgradeLegacyPolicyMd,
+  workerCandidates,
 } from './policy.mjs';
 import { selectMany, selectOne } from './prompt-ui.mjs';
+import { verifyGate1 } from './verify.mjs';
 import {
   SUPPORTED_HOSTS,
   buildModelChoiceItems,
   discoverHosts,
   discoverT3Providers,
+  fillHubQuotas,
   getDefaultHosts,
+  usageHubs,
 } from './t3-discovery.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -55,12 +62,20 @@ function canonicalPath(file) {
   }
 }
 
-function resolveRepoRoot(project) {
+function resolveRepoRoot(project, strict = false) {
   if (!fs.existsSync(project)) return project;
   const result = spawnSync('git', ['-C', project, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' });
-  if (result.status !== 0) return project;
-  const toplevel = result.stdout.trim();
-  return toplevel ? path.resolve(toplevel) : project;
+  if (result.status === 0 && result.stdout.trim()) return path.resolve(result.stdout.trim());
+  if (strict) {
+    // Plain directories can use policy too. Never mistake a broken Git lookup for one.
+    let dir = fs.realpathSync.native(project);
+    while (true) {
+      if (fs.lstatSync(path.join(dir, '.git'), { throwIfNoEntry: false })) throw Error('Cannot resolve Git checkout: ' + project);
+      if (dir === path.dirname(dir)) break;
+      dir = path.dirname(dir);
+    }
+  }
+  return project;
 }
 
 function resolveProjectOverrideTarget(repoInput) {
@@ -77,17 +92,20 @@ function resolveProjectOverrideTarget(repoInput) {
   return projectKey(trimmed);
 }
 
-function mainWorktreePath(project) {
+function mainWorktreePath(project, strict = false) {
   // Linked checkouts have a .git file. Plain directories still support policy lookup without Git.
   if (!fs.lstatSync(path.join(project, '.git'), { throwIfNoEntry: false })?.isFile()) return;
   const result = spawnSync('git', ['-C', project, 'worktree', 'list', '--porcelain', '-z'], { encoding: 'utf8' });
-  if (result.status !== 0) return;
+  if (result.status !== 0 || !result.stdout.startsWith('worktree ')) {
+    if (strict) throw Error('Cannot resolve main checkout: ' + project);
+    return;
+  }
   const [worktree, state] = result.stdout.split('\0', 2);
   if (state !== 'bare' && worktree.startsWith('worktree ')) return worktree.slice('worktree '.length);
 }
 
 function hasExplicitPolicyFlags(options) {
-  return ['preset', 'hosts', 'prefer', 'tightQuota', 'avoid'].some(k => options[k] !== undefined);
+  return options.hosts !== undefined || PROJECT_FIELDS.some(k => options[k] !== undefined);
 }
 
 function mergeCustomOptions(baseItems, existingValues) {
@@ -166,14 +184,7 @@ async function runWizard({ home, currentPolicy, stdin, stdout }) {
     console.log('No active T3 Code model cache detected; skipping model picker (run "t3-lite-orch config" later to pick models).');
   }
 
-  return normalizePolicy({
-    preset,
-    hosts,
-    prefer,
-    tightQuota,
-    avoid: currentPolicy?.avoid ?? [],
-    ...(currentPolicy?.projects ? { projects: currentPolicy.projects } : {}),
-  });
+  return { preset, hosts, prefer, tightQuota };
 }
 
 async function run(mode, options = {}) {
@@ -194,6 +205,7 @@ async function run(mode, options = {}) {
   const storeSkills = path.join(store, 'skills');
   const storeSkill = path.join(storeSkills, orch.skillName);
   const storeCache = path.join(store, 'cache');
+  const handoffs = path.join(store, 'handoffs');
   const policyFile = path.join(storeCache, 'policy.md');
   const markers = [orch.startMarker, orch.endMarker];
   const ruleBlock = read(path.join(root, orch.ruleBlockTemplate));
@@ -626,8 +638,7 @@ async function run(mode, options = {}) {
     for (const id of targetHosts) installHost(id);
   }
 
-  function loadExistingPolicy(parseOptions) {
-    const raw = read(policyFile);
+  function loadExistingPolicy(parseOptions, raw = read(policyFile)) {
     if (!raw) return null;
     try {
       return parsePolicyMd(raw, parseOptions);
@@ -636,18 +647,17 @@ async function run(mode, options = {}) {
     }
   }
 
-  function applyPolicyFlags(basePolicy) {
+  function applyPolicyFlags(basePolicy, wizard) {
+    const flags = { ...options, ...wizard };
     const next = { ...basePolicy };
-    if (options.preset !== undefined) {
-      next.preset = options.preset;
+    if (flags.preset !== undefined && (!wizard || flags.preset !== basePolicy.preset)) {
       delete next.scopeGate;
       delete next.effortPolicy;
       delete next.reviewPolicy;
     }
-    if (options.hosts !== undefined) next.hosts = normalizeList(options.hosts);
-    if (options.prefer !== undefined) next.prefer = normalizeList(options.prefer);
-    if (options.tightQuota !== undefined) next.tightQuota = normalizeList(options.tightQuota);
-    if (options.avoid !== undefined) next.avoid = normalizeList(options.avoid);
+    for (const key of ['hosts', ...PROJECT_FIELDS]) {
+      if (flags[key] !== undefined) next[key] = flags[key];
+    }
     return normalizePolicy(next);
   }
 
@@ -941,17 +951,138 @@ async function run(mode, options = {}) {
     return;
   }
 
+  function checkoutPolicy(policy, strict = false) {
+    const project = path.resolve(options.repo ?? '.');
+    if (strict && !fs.statSync(project, { throwIfNoEntry: false })?.isDirectory()) throw Error('Expected an existing checkout directory: ' + project);
+    const toplevel = policy.projects ? resolveRepoRoot(project, strict) : project;
+    const mainWorktree = policy.projects && mainWorktreePath(toplevel, strict);
+    return resolvePolicyForProject(policy, toplevel, { mainWorktree, canonicalPath });
+  }
+
+  function currentPolicy() {
+    checkPath(policyFile);
+    const raw = read(policyFile);
+    const policy = loadExistingPolicy({ requireHosts: true }, raw);
+    if (!policy) throw Error('No policy.md found at ' + policyFile);
+    return { effective: checkoutPolicy(policy, true), raw };
+  }
+
+  if (mode === 'route') {
+    const { effective } = currentPolicy();
+    const hubFile = path.join(storeCache, 'usage-hubs.json');
+    let hubs;
+    if (targetHome === undefined && effective.hosts.includes(options.host) && fs.existsSync(hubFile)) {
+      assertWritableFile(hubFile);
+      let mapping;
+      try { mapping = JSON.parse(read(hubFile)); }
+      catch { throw Error('Cannot read usage-hubs.json as JSON'); }
+      hubs = usageHubs(mapping);
+    }
+    const providers = discoverT3Providers(home, { routing: true, hubs });
+    let result = routeWorker(effective, providers, options);
+    if (hubs?.size && result.target && await fillHubQuotas(providers, result.choices)) {
+      result = routeWorker(effective, providers, options);
+    }
+    console.log(JSON.stringify(result, null, 2));
+    if (!result.target) process.exitCode = 1;
+    return result;
+  }
+
+  if (mode === 'checkpoint' || mode === 'resume') {
+    const thread = (options.thread ?? process.env.T3CODE_THREAD_ID)?.trim();
+    if (!thread) throw Error('Specify --thread outside a T3 thread.');
+    const repo = canonicalPath(resolveRepoRoot(path.resolve(options.repo ?? '.')));
+    if (!repo) throw Error('Git checkout not found.');
+    const digest = text => createHash('sha256').update(text).digest('hex');
+    const key = digest(JSON.stringify([win ? repo.toLowerCase() : repo, thread]));
+    const file = path.join(handoffs, key + '.json');
+    assertWritableFile(file);
+    const saved = fs.existsSync(file) ? JSON.parse(read(file)) : undefined;
+    if (saved !== undefined && (saved?.key !== key || typeof saved.note !== 'string' ||
+        !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(saved.base) ||
+        [saved.owned, saved.ignore].some(value => value !== undefined && typeof value !== 'string'))) {
+      throw Error('Invalid checkpoint for this checkout and thread.');
+    }
+    if (!saved && (mode === 'resume' || options.clear)) throw Error('No checkpoint for this checkout and thread.');
+    if (options.clear) {
+      fs.unlinkSync(file);
+      console.log('Cleared checkpoint.');
+      return;
+    }
+
+    const owned = options.owned ?? saved?.owned;
+    const ignore = options.ignore ?? saved?.ignore;
+    let policyHash, result;
+    try {
+      const { raw, effective } = currentPolicy();
+      policyHash = digest(JSON.stringify([raw, renderPolicyMd(effective)]));
+      result = verifyGate1({ repo, base: options.base ?? saved?.base, owned, ignore, snapshot: true, strict: true });
+    } catch (error) {
+      if (mode !== 'resume') throw error;
+      console.error(error.message);
+      const report = {
+        status: 'blocked', reason: policyHash ? 'verification-unavailable' : 'policy-unavailable',
+        note: saved.note, savedAt: saved.savedAt, base: saved.base, owned,
+      };
+      console.log(JSON.stringify(report, null, 2));
+      process.exitCode = 1;
+      return report;
+    }
+    const { base, head, branch, digest: workHash } = result.snapshot;
+    if (saved && (base !== saved.base || owned !== saved.owned || ignore !== saved.ignore)) {
+      throw Error('Checkpoint base and ownership are fixed. Use a separate thread or clear the completed checkpoint.');
+    }
+    if (!saved && ignore !== undefined && ignore.split(',').some(item => !result.ignoredUntracked.includes(item.trim()))) {
+      throw Error('Only exact pre-existing untracked paths can be ignored.');
+    }
+    if (mode === 'checkpoint') {
+      if (stdin.isTTY) throw Error('Pipe a short, non-sensitive handoff to checkpoint on stdin.');
+      let note = '';
+      stdin.setEncoding('utf8');
+      for await (const chunk of stdin) {
+        note += chunk;
+        if (Buffer.byteLength(note) > 8192) throw Error('Checkpoint note exceeds 8192 bytes.');
+      }
+      note = note.trim();
+      if (!note || note.includes('\0')) throw Error('Expected a non-empty text checkpoint.');
+      write(file, JSON.stringify({ key, savedAt: new Date().toISOString(), base, head, branch,
+        owned, ignore, workHash, policyHash, note }) + '\n');
+      console.log('Checkpoint saved. ' + result.summary);
+      if (!workHash) console.error('Incomplete worktree fingerprint. Recheck the current changes before continuing.');
+      if (!result.ok || !workHash) process.exitCode = 1;
+      return;
+    }
+
+    const policyChanged = saved.policyHash !== policyHash;
+    const workChanged = !workHash || saved.workHash !== workHash || saved.head !== head || saved.branch !== branch;
+    const status = !result.ok ? 'blocked' : workChanged || policyChanged ? 'review' : 'unchanged';
+    const report = {
+      status, savedAt: saved.savedAt, note: saved.note, base, owned, head, branch, workChanged, policyChanged,
+      changedFiles: result.changedFiles, changedTestFiles: result.changedTestFiles, ignoredUntracked: result.ignoredUntracked,
+      outOfScope: result.outOfScope, deletedTestFiles: result.deletedTestFiles,
+      testWarnings: result.testWarnings.map(({ file, rule }) => ({ file, rule })),
+    };
+    console.log(JSON.stringify(report, null, 2));
+    if (status !== 'unchanged') process.exitCode = 1;
+    return report;
+  }
+
   if (mode === 'config') {
     const rawExisting = read(policyFile);
-    const existing = loadExistingPolicy();
+    const existing = loadExistingPolicy({ requireHosts: options.candidates !== undefined }, rawExisting);
+    if (options.candidates !== undefined && !existing) throw Error('No policy.md found at ' + policyFile);
     if (show) {
       if (rawExisting) {
         if (options.repo) {
-          const project = path.resolve(options.repo);
-          const toplevel = existing.projects ? resolveRepoRoot(project) : project;
-          const mainWorktree = existing.projects && mainWorktreePath(toplevel);
-          const fallbacks = [toplevel !== project ? toplevel : null, mainWorktree].filter(Boolean);
-          console.log(renderPolicyMd(resolvePolicyForProject(existing, project, { mainWorktree: fallbacks, canonicalPath })).trimEnd());
+          const effective = checkoutPolicy(existing, options.candidates !== undefined);
+          const lines = [renderPolicyMd(effective).trimEnd()];
+          if (options.candidates !== undefined) {
+            const { eligible, fallback } = workerCandidates(effective, options.candidates);
+            lines.push('', '## Supplied candidates (Hosts, Allow, Avoid and Fallback only)', '',
+              '- Within policy: ' + (eligible.join(', ') || 'none'),
+              '- Worker replacements: ' + (fallback.join(', ') || 'none'));
+          }
+          console.log(lines.join('\n'));
         } else {
           console.log(rawExisting.trimEnd());
         }
@@ -964,11 +1095,10 @@ async function run(mode, options = {}) {
     const base = existing || normalizePolicy({ ...DEFAULT_POLICY, hosts: getDefaultHosts(home, discoverT3Providers(home)) });
     if (options.repo !== undefined) {
       const patch = {};
-      if (options.preset !== undefined) patch.preset = options.preset;
-      if (options.prefer !== undefined) patch.prefer = options.prefer;
-      const tightQuota = options.tightQuota !== undefined ? options.tightQuota : options['tight-quota'];
-      if (tightQuota !== undefined) patch.tightQuota = tightQuota;
-      if (options.avoid !== undefined) patch.avoid = options.avoid;
+      for (const key of PROJECT_FIELDS) {
+        if (options[key] !== undefined) patch[key] = options[key];
+      }
+      if (patch.tightQuota === undefined && options['tight-quota'] !== undefined) patch.tightQuota = options['tight-quota'];
 
       if (options.unset) {
         if (Object.keys(patch).length > 0) {
@@ -1007,9 +1137,7 @@ async function run(mode, options = {}) {
         console.log('Cancelled.');
         return { cancelled: true };
       }
-      nextPolicy = wizardPolicy.preset === base.preset
-        ? normalizePolicy({ ...base, ...wizardPolicy })
-        : wizardPolicy;
+      nextPolicy = applyPolicyFlags(base, wizardPolicy);
     } else if (explicit) {
       nextPolicy = applyPolicyFlags(base);
     } else {
@@ -1025,7 +1153,7 @@ async function run(mode, options = {}) {
       : undefined;
     const policyExisted = fs.existsSync(policyFile);
     writePolicyAndReconcile({
-      renderedPolicy: renderPolicyMd(nextPolicy),
+      renderedPolicy: updatePolicyFieldsMd(rawExisting, nextPolicy),
       previousRawPolicy: rawExisting,
       policyExisted,
       reconcile: shouldReconcileHosts ? () => reconcileHosts(nextPolicy.hosts, { unselected }) : null,
@@ -1046,7 +1174,7 @@ async function run(mode, options = {}) {
 
   if (mode === 'install') {
     const rawExistingPolicy = read(policyFile);
-    const existing = loadExistingPolicy();
+    const existing = loadExistingPolicy({}, rawExistingPolicy);
     const providers = discoverT3Providers(home);
     const defaultHosts = getDefaultHosts(home, providers);
     const explicit = hasExplicitPolicyFlags(options);
@@ -1067,9 +1195,7 @@ async function run(mode, options = {}) {
         console.log('Cancelled.');
         return { cancelled: true };
       }
-      targetPolicy = wizardPolicy.preset === base.preset
-        ? normalizePolicy({ ...base, ...wizardPolicy })
-        : wizardPolicy;
+      targetPolicy = applyPolicyFlags(base, wizardPolicy);
       shouldWritePolicy = true;
     } else if (explicit) {
       targetPolicy = applyPolicyFlags(existing || normalizePolicy({ ...DEFAULT_POLICY, hosts: defaultHosts }));
@@ -1094,7 +1220,7 @@ async function run(mode, options = {}) {
 
     const policyExisted = fs.existsSync(policyFile);
     writePolicyAndReconcile({
-      renderedPolicy: upgradedPolicy ?? renderPolicyMd(targetPolicy),
+      renderedPolicy: upgradedPolicy ?? updatePolicyFieldsMd(force ? '' : rawExistingPolicy, targetPolicy),
       previousRawPolicy: rawExistingPolicy,
       policyExisted,
       shouldWritePolicy,
@@ -1115,11 +1241,17 @@ async function run(mode, options = {}) {
       if (!dryRun) fs.rmSync(dir, { recursive: true, force: true });
     }
   }
-  if (!force) console.log('Kept ' + storeCache);
+  if (!force) {
+    console.log('Kept ' + storeCache);
+    if (fs.existsSync(handoffs)) console.log('Kept ' + handoffs);
+  }
 }
 
 export const runInstall = options => run('install', options);
 export const runConfig = options => run('config', options);
+export const runCheckpoint = options => run('checkpoint', options);
+export const runResume = options => run('resume', options);
+export const runRoute = options => run('route', options);
 export const runSync = options => run('sync', options);
 export const runUninstall = options => run('uninstall', options);
 export const runDoctor = options => run('doctor', options);
