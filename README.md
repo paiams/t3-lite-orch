@@ -164,7 +164,7 @@ node "$HOME/.t3-lite-orch/cli/bin/cli.mjs" checkpoint --repo . --clear
 - `resume` reruns strict scope checks. `unchanged` means the compared Git state and policy match. `review` reports a changed branch, commit, index, file content, policy or an incomplete fingerprint. `blocked` indicates a scope or test issue or an unavailable check. Both require attention and exit 1. A saved note carries no authority.
 - `~/.t3-lite-orch/handoffs/` stores the plain-text note, scope, baseline and hashes locally. The CLI does not copy file contents or chat history. Keep notes under 8,192 UTF-8 bytes and omit secrets. Normal uninstalls retain notes. Use `checkpoint --clear` to delete the matching record after completing the task.
 
-Savings in user intervention and cost and the relative benefits of the smaller C+ setup remain [hypotheses to test (Korean)](docs/decisions/2026-12-12-orchestration.ko.md).
+Savings in user intervention and cost and the relative benefits of the smaller C+ setup remain [hypotheses to test (Korean)](https://github.com/paiams/t3-lite-orch/blob/main/docs/decisions/2026-12-12-orchestration.ko.md).
 
 ### CLI reference
 

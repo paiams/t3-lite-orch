@@ -164,7 +164,7 @@ node "$HOME/.t3-lite-orch/cli/bin/cli.mjs" checkpoint --repo . --clear
 - `resume`은 엄격한 범위 검사를 다시 실행합니다. `unchanged`는 비교한 Git 상태와 정책이 일치한다는 뜻입니다. `review`는 브랜치, 커밋, 인덱스, 파일 내용 또는 정책이 달라졌거나 비교가 불완전하다는 뜻입니다. `blocked`는 범위 위반, 테스트 경고, 검증 불가 등을 알립니다. 뒤의 두 상태는 종료 코드 1입니다. 인계문은 과거 기록이며 새 권한을 부여하지 않습니다.
 - `~/.t3-lite-orch/handoffs/`에 짧은 일반 텍스트 인계문과 기준·범위·해시를 로컬로 저장합니다. 파일 본문이나 대화 전체를 복사하지 않습니다. 인계문은 UTF-8 기준 8,192바이트 이내로 작성하고 비밀 정보는 넣지 마세요. 일반 제거 후에도 남으므로 작업이 끝나면 `checkpoint --clear`로 해당 기록만 지웁니다.
 
-실제 비용과 재지시 감소 효과, 핵심 정책과 검증만 남긴 C+의 효과는 [비교 실험에서 검증할 가설](docs/decisions/2026-12-12-orchestration.ko.md)입니다.
+실제 비용과 재지시 감소 효과, 핵심 정책과 검증만 남긴 C+의 효과는 [비교 실험에서 검증할 가설](https://github.com/paiams/t3-lite-orch/blob/main/docs/decisions/2026-12-12-orchestration.ko.md)입니다.
 
 ### CLI 레퍼런스
 
